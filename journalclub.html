@@ -18,6 +18,7 @@
     <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
     <!-- Marked.js for Markdown rendering -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.0/dist/purify.min.js" integrity="sha384-DOUwTXbuiiQxlONuue5N42674XXDfjIJ/LTPtJMZ2ZV1Ir4NRQ3OnM/yM505YQAc" crossorigin="anonymous"></script>
 
     <style>
         /* Custom Theme Overrides */
@@ -323,7 +324,7 @@
 <body class="min-h-screen flex flex-col items-center p-4 md:p-8">
 
     <!-- Toast Notification -->
-    <div id="toast">Notification Message</div>
+    <div id="toast" role="status" aria-live="polite"></div>
 
     <!-- Header -->
     <header class="w-full max-w-4xl text-center mb-10">
@@ -338,7 +339,7 @@
         
         <!-- Disclaimer -->
         <div class="bg-blue-900/30 border border-blue-800 rounded-lg p-4 mb-8 text-center text-xs text-blue-200">
-            <strong>Educational Use Only.</strong> Not medical advice. Verify all citations and guidelines clinically.
+            <strong>Educational use only.</strong> Use public research topics and omit all patient or sensitive information. Not medical advice. Verify all citations and guidelines clinically.
         </div>
 
         <!-- STEP 1: Initial Topic -->
@@ -346,7 +347,7 @@
             <form id="queryForm" class="space-y-4">
                 <div>
                     <label class="block text-lg font-semibold mb-2" for="initialQuestion">Topic or Clinical Question</label>
-                    <input type="text" id="initialQuestion" 
+                    <input type="text" id="initialQuestion" maxlength="300"
                            class="w-full bg-slate-800 border border-slate-600 rounded-lg p-4 text-white focus:outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 transition"
                            placeholder="e.g., Dual antiplatelet therapy after minor stroke" required>
                 </div>
@@ -359,6 +360,9 @@
         </div>
 
         <!-- STEP 2: Refinement (Dynamic) -->
+        <p id="generationStatus" class="text-amber-200 text-sm mb-3" role="status"></p>
+        <section id="sourceFallback" class="glass-panel hidden rounded-xl p-5 mb-6"></section>
+
         <div id="step2" class="glass-panel rounded-xl p-6 shadow-2xl mb-6 hidden">
             <!-- UPDATED HEADER -->
             <h3 class="text-xl font-bold text-orange-400 mb-4 border-b border-gray-700 pb-2">Refining Questions</h3>
@@ -495,17 +499,8 @@
     <!-- Main Logic -->
     <script type="module">
         import { setupSharing } from './js/sharing.js';
-        import { API_KEYS } from './js/config.js?v=secure';
-        import { callGeminiText } from './js/api.js';
-
-        // API Configuration
-        const apiKey = API_KEYS.JOURNAL_CLUB;
-        // TODO(rotation): jsonBinKey below was committed in plain text. Rotate the
-        // JSONBin master key in the JSONBin dashboard, then move this value into
-        // js/config.js (injected via generate_config.sh from a new GitHub Secret).
-        const jsonBinKey = API_KEYS.JSONBIN;
-        // Gemini routing is centralized in js/api.js (primary: gemini-3.5-flash-lite,
-        // fallback: gemini-3.7-flash). Inline FAST_URL / GENERATE_URL removed.
+        import { callGeminiText, fetchJournalSources, synthesizeSpeech } from './js/api.js';
+        import { renderRefinementQuestions, makeReportPrompt, makeFollowUpPrompt, journalMarkdown, showJournalSources } from './js/journal.js';
 
         // DOM Elements
         const el = id => document.getElementById(id);
@@ -522,6 +517,10 @@
         
         let storedSummary = "";
         let storedContext = "";
+        let storedPlan = "";
+        let evidence = { records: [], unavailable: [] };
+        const status = el('generationStatus');
+        const sourceFallback = el('sourceFallback');
 
         // Toast Notification Function
         function showToast(message) {
@@ -555,62 +554,6 @@
             });
         }
 
-        // Improved Retry Logic with Error Parsing
-        async function fetchWithRetry(url, payload, maxRetries = 5) {
-            for (let i = 0; i < maxRetries; i++) {
-                try {
-                    const res = await fetch(url, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
-                    });
-
-                    // Handle Service Unavailable / Rate Limits by throwing to catch block
-                    if (res.status === 429 || res.status === 503) {
-                         throw new Error(`Transient Error: ${res.status}`);
-                    }
-
-                    if (!res.ok) {
-                        let errorMsg = res.statusText || `Error ${res.status}`;
-                        // Try to parse detailed JSON error from API safely
-                        try {
-                            const text = await res.text();
-                            // Attempt to parse JSON
-                            try {
-                                const errorBody = JSON.parse(text);
-                                if (errorBody.error && errorBody.error.message) {
-                                    errorMsg = `${res.status} - ${errorBody.error.message}`;
-                                } else {
-                                    errorMsg = `${res.status} - ${JSON.stringify(errorBody)}`;
-                                }
-                            } catch (jsonErr) {
-                                // If not JSON, use truncated text if short, or just status
-                                if (text.length < 500) {
-                                    errorMsg = `${res.status} - ${text}`;
-                                }
-                            }
-                        } catch (readError) {
-                            // Failed to read response body, keep default statusText
-                        }
-
-                        // Stop retrying on 4xx errors (Client Error) except 429 (Too Many Requests)
-                        const isFatal = res.status >= 400 && res.status < 500 && res.status !== 429;
-                        const err = new Error(errorMsg);
-                        if (isFatal) err.isFatal = true;
-                        throw err;
-                    }
-                    return await res.json();
-
-                } catch (e) {
-                    // Stop retrying if fatal (4xx) or max retries reached
-                    if (e.isFatal || i === maxRetries - 1) throw e;
-                    
-                    // Exponential backoff: 1s, 2s, 4s, 8s, 16s
-                    await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));
-                }
-            }
-        }
-        
         // --- Robust Cleaner for LaTeX Artifacts ---
         function stripLatex(text) {
             if (!text) return "";
@@ -677,34 +620,9 @@
             `;
 
             try {
-                // STEP 1: Question generation via centralized API
-                const { text } = await callGeminiText(
-                    apiKey,
-                    "",
-                    prompt,
-                    3,
-                    false,
-                    {
-                        safetySettings: [
-                            { category: "HARM_CATEGORY_HARASSMENT",        threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_HATE_SPEECH",       threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-                        ],
-                        returnRaw: true,
-                    }
-                );
-                const questions = text.split('\n').filter(line => line.trim().length > 5).slice(0, 5);
-                
-                dynamicInputs.innerHTML = '';
-                questions.forEach((q, idx) => {
-                    dynamicInputs.innerHTML += `
-                        <div>
-                            <label class="block text-sm text-gray-400 mb-1" for="q${idx}">${q.replace(/^[Q\-*0-9: ]+/, '')}</label>
-                            <input type="text" id="q${idx}" name="q${idx}" class="w-full bg-slate-800 border border-slate-600 rounded p-3 text-white focus:outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900" placeholder="Enter details...">
-                        </div>
-                    `;
-                });
+                const response = await callGeminiText('', prompt);
+                const questions = response.split('\n').map(line => line.trim()).filter(line => line.length > 5).slice(0, 5);
+                renderRefinementQuestions(dynamicInputs, questions);
 
                 hideLoader();
                 el('step2').classList.remove('hidden');
@@ -718,143 +636,28 @@
         // STEP 2: Generate Journal Club Content
         refineForm.addEventListener('submit', async (e) => {
             e.preventDefault();
-            const topic = el('initialQuestion').value;
-            const details = Array.from(dynamicInputs.querySelectorAll('input')).map(i => `${i.previousElementSibling.innerText}: ${i.value}`).join('\n');
+            const topic = el('initialQuestion').value.trim();
+            const details = Array.from(dynamicInputs.querySelectorAll('input'))
+                .filter(input => input.value.trim())
+                .map(input => `${input.previousElementSibling.textContent} ${input.value}`).join('\n');
 
-            showLoader("Synthesizing Journal Club: Finding 2 Landmark & 2 Recent Trials...");
+            status.textContent = '';
+            sourceFallback.classList.add('hidden');
+            showLoader('Retrieving published records…');
             el('step2').classList.add('hidden');
-
-            const mainPrompt = `
-                Role: Dr. Matthew Holtkamp (Senior Attending Physician & Medical Educator).
-                Task: Create a Journal Club analysis for: "${topic}".
-                Target Audience: Senior Attending Physicians and Medical Directors (High Authority).
-                Context: ${details}
-
-                STRATEGY: Chain of Verification (CoV) for Evidence-Based Medicine.
-                1. **Draft & Retrieve:** Internally identify key clinical guidelines (e.g., AHA, ACC, IDSA) and define the "Landmark Trials".
-                2. **Negative Verification (Self-Correction):** Before finalizing, explicitly check if any selected trial has been RETRACTED or significantly contradicted by newer 2024/2025 meta-analyses. If so, discard it.
-                3. **Verify Dates:** Explicitly check that "Recent Trials" are from the last 5 years (2020-2025).
-                4. **Synthesize:** Construct the final report using the verified evidence.
-                
-                MANDATORY STRUCTURE:
-                1. Identify EXACTLY 4 Key Trials:
-                   - Trial 1 & 2: The Two Historical Landmark Trials (The foundation of current practice).
-                   - Trial 3 & 4: The Two Most Important Recent/Emerging Trials (Strictly 2020-2025).
-                
-                2. Use Google Search to find real citations and DATES.
-                
-                OUTPUT FORMAT (Use Markdown). You MUST use the separators |||SECTION_THOUGHTS|||, |||SECTION_SUMMARY|||, |||SECTION_PLAN|||, and |||SECTION_REFS||| exactly as written below.
-
-                |||SECTION_THOUGHTS|||
-                1. **Search Strategy:** [Queries used]
-                2. **Exclusion Criteria:** [Trials rejected for date/retraction]
-                3. **Guideline Check:** [Guidelines verified]
-                
-                |||SECTION_SUMMARY|||
-                # Journal Club Summary
-
-                ## Executive Summary
-                [CONSENSUS: TAG] [Provide a 2-sentence bottom-line answer to the clinical question.]
-
-                **INSTRUCTION FOR [CONSENSUS: TAG]:** Start the Executive Summary with exactly one of:
-                - \`[CONSENSUS: STRONG]\` (High certainty, broad agreement)
-                - \`[CONSENSUS: CONDITIONAL]\` (Moderate certainty, depends on patient factors)
-                - \`[CONSENSUS: CONTROVERSIAL]\` (Conflicting data, no agreement)
-                - \`[CONSENSUS: EVOLVING]\` (New emerging data, not yet standard)
-
-                ## Evidence Matrix
-                | Trial | Year | Evidence Level | Strength of Rec (SOR) | Key Findings | NNT/NNH | Risk of Bias | Clinical Impact |
-                |---|---|---|---|---|---|---|---|
-                | **Landmark:** [Name] | [YYYY] | [TAG] (N=[N]) | [SOR] | [Result] | [NNT/H] | [Low/High/Unclear] | [Impact] |
-                | **Landmark:** [Name] | [YYYY] | [TAG] (N=[N]) | [SOR] | [Result] | [NNT/H] | [Low/High/Unclear] | [Impact] |
-                | **Recent:** [Name] | [YYYY] | [TAG] (N=[N]) | [SOR] | [Result] | [NNT/H] | [Low/High/Unclear] | [Impact] |
-                | **Recent:** [Name] | [YYYY] | [TAG] (N=[N]) | [SOR] | [Result] | [NNT/H] | [Low/High/Unclear] | [Impact] |
-
-                **INSTRUCTION FOR [TAG]:** You MUST use one of these exact tags for the Evidence Level column:
-                - \`[RCT]\` for Randomized Controlled Trials (Green).
-                - \`[MA]\` for Meta-Analyses (Purple).
-                - \`[Guide]\` for Clinical Guidelines (Blue).
-                - \`[Cohort]\` for Observational/Retrospective (Amber).
-                - \`[Case]\` for Case Series/Reports (Gray).
-
-                **INSTRUCTION FOR [SOR]:** You MUST use one of these tags based on GRADE:
-                - \`[Strong]\` for high-certainty evidence where benefits clearly outweigh risks.
-                - \`[Conditional]\` for lower certainty or when patient values/preferences vary significantly.
-                
-                ## Introduction
-                Brief clinical context.
-                
-                ## Landmark Trial 1: [Trial Name/Acronym]
-                * **Year:** [YYYY]
-                * **Design/PICO:**
-                * **Evidence Level:** [e.g. High (RCT), Moderate (Observational)]
-                * **Results:**
-                * **Limitations:**
-                * **Link:** [Click to Search](https://www.google.com/search?q=[Trial Name]+[Year])
-                
-                ## Landmark Trial 2: [Trial Name/Acronym]
-                * **Year:** [YYYY]
-                * **Design/PICO:**
-                * **Evidence Level:** [e.g. High (RCT), Moderate (Observational)]
-                * **Results:**
-                * **Limitations:**
-                * **Link:** [Click to Search](https://www.google.com/search?q=[Trial Name]+[Year])
-                
-                ## Recent Major Trial 1: [Trial Name]
-                * **Year:** [YYYY]
-                * **Evidence Level:** [e.g. High (RCT), Moderate (Observational), Low (Case Series)]
-                * **Clinical Impact:** [Specific practice change or confirmation]
-                * **Key Findings:**
-                * **Link:** [Click to Search](https://www.google.com/search?q=[Trial Name]+[Year])
-                
-                ## Recent Major Trial 2: [Trial Name]
-                * **Year:** [YYYY]
-                * **Evidence Level:** [e.g. High (RCT), Moderate (Observational), Low (Case Series)]
-                * **Clinical Impact:** [Specific practice change or confirmation]
-                * **Key Findings:**
-                * **Link:** [Click to Search](https://www.google.com/search?q=[Trial Name]+[Year])
-                
-                ## Dr. Holtkamp's Clinical Pearls
-                > 🚨 **CRITICAL ALERT:** [Severe Safety Risk or Contraindication]
-
-                > ⚖️ **EVIDENCE:** [Nuanced/Conflicting Data]
-
-                > 💡 **CLINICAL PEARL:** [Key Takeaway]
-
-                |||SECTION_PLAN|||
-                
-                # Treatment & Plan
-                Based on the evidence above, provide a stepwise clinical plan.
-                1. **Initial Workup:**
-                2. **First-Line Therapy:**
-                3. **Escalation/Refractory Management:**
-                
-                |||SECTION_REFS|||
-                
-                [Full APA Citations List]
-                
-                CLEANLINESS INSTRUCTION: DO NOT use LaTeX syntax (like \\geq, \\text{}, or $...$). Use simple UTF-8 symbols (e.g., ≥, mg/kg) or plain text. Use separate paragraphs for clarity.
-            `;
+            evidence = { records: [], unavailable: [] };
 
             try {
-                // STEP 2: Grounded report via centralized API
-                const { text: rawText } = await callGeminiText(
-                    apiKey,
-                    "",
-                    mainPrompt,
-                    3,
-                    false,
-                    {
-                        safetySettings: [
-                            { category: "HARM_CATEGORY_HARASSMENT",        threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_HATE_SPEECH",       threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-                        ],
-                        tools: [{ google_search: {} }],
-                        returnRaw: true,
-                    }
-                );
+                evidence = await fetchJournalSources(topic, 'general');
+                if (!evidence.records.some(record => record.abstract)) {
+                    status.textContent = 'No matching abstracts were available to synthesize. Try a shorter topic.';
+                    showJournalSources(sourceFallback, evidence);
+                    el('step2').classList.remove('hidden');
+                    return;
+                }
+                showLoader('Synthesizing the retrieved evidence…');
+                const mainPrompt = makeReportPrompt(topic, details, evidence.records, false);
+                const rawText = await callGeminiText('', mainPrompt, { task: 'journal' });
 
                 // Hide thinking container
                 el('thinkingContainer').classList.add('hidden');
@@ -958,10 +761,9 @@
                 // APPLY CLEANER
                 const cleanSummary = stripLatex(storedSummary);
                 const cleanPlan = stripLatex(parsed.plan || "No plan section generated.");
-                const cleanRefs = stripLatex(parsed.refs || "No references section generated.");
 
                 // PARSE MARKDOWN
-                let htmlSummary = marked.parse(cleanSummary);
+                let htmlSummary = journalMarkdown(cleanSummary);
 
                 // ENHANCE BADGES (Post-Process HTML)
                 // Replaces [RCT] with <span class="badge badge-rct">RCT</span> etc.
@@ -995,13 +797,15 @@
                 htmlSummary = applyBadges(htmlSummary);
 
                 el('summaryContent').innerHTML = htmlSummary;
-                el('planContent').innerHTML = marked.parse(cleanPlan);
-                el('refsContent').innerText = cleanRefs.trim();
+                el('planContent').innerHTML = journalMarkdown(cleanPlan);
+                storedPlan = cleanPlan;
+                showJournalSources(el('refsContent'), evidence);
+                el('refsContent').classList.add('hidden');
 
                 // Extract Executive Summary for Bottom Line Display
                 const execSummaryMatch = cleanSummary.match(/##\s*Executive Summary\s*\n([\s\S]*?)(?=\n##\s|$)/i);
                 if (execSummaryMatch && execSummaryMatch[1].trim()) {
-                    let execHtml = marked.parse(execSummaryMatch[1].trim());
+                    let execHtml = journalMarkdown(execSummaryMatch[1].trim());
                     execHtml = applyBadges(execHtml);
                     el('clinicalBottomLineContent').innerHTML = execHtml;
                     el('clinicalBottomLine').classList.remove('hidden');
@@ -1010,7 +814,7 @@
                 }
 
                 // Typeset Math
-                MathJax.typesetPromise();
+                globalThis.MathJax?.typesetPromise?.().catch(() => {});
 
                 // Color Code Alerts
                 colorCodeBlockquotes();
@@ -1019,12 +823,10 @@
                 el('results').classList.remove('hidden');
 
             } catch (err) {
-                console.error(err);
-                const message = /429|quota|rate limit/i.test(err.message)
-                    ? "Rate limit hit while building the final grounded Journal Club report. This step searches for citations and writes the full page. Wait a minute and try again."
-                    : "Error building the final Journal Club report. " + err.message;
-                showToast(message);
+                status.textContent = err.message;
+                if (evidence.records.length) showJournalSources(sourceFallback, evidence);
                 el('step2').classList.remove('hidden');
+            } finally {
                 hideLoader();
             }
         });
@@ -1088,29 +890,13 @@
                     3. Discuss the 2 Recent trials (The update - what's new and exciting).
                     4. The "Bottom Line" advice (Clear, actionable, confident).
                     
-                    Length: Detailed but efficient. Aim for roughly 4000 words to ensure a brisk pace without dragging.
+                    Length: Detailed but efficient. Aim for roughly 550 words to ensure a brisk pace without dragging.
                     
                     TEXT TO ADAPT:
                     ${storedSummary.substring(0, 6000)}
                 `;
 
-                // STEP 3: Audio script generation via centralized API
-                const { text: scriptText } = await callGeminiText(
-                    apiKey,
-                    "",
-                    scriptPrompt,
-                    3,
-                    false,
-                    {
-                        safetySettings: [
-                            { category: "HARM_CATEGORY_HARASSMENT",        threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_HATE_SPEECH",       threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-                        ],
-                        returnRaw: true,
-                    }
-                );
+                const scriptText = await callGeminiText('', scriptPrompt, { maxOutputTokens: 1100 });
                 let script = scriptText;
                 
                 // Stop script interval
@@ -1129,80 +915,7 @@
                 // Step 2: TTS - Robust Implementation
                 progressText.innerText = "Step 2: Synthesizing Audio (Est. wait: ~5-7 mins)...";
                 
-                // Use specific TTS model and endpoint as requested
-                const TTS_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-tts-preview:generateContent?key=${apiKey}`;
-                
-                const ttsPrompt = `
-Style: You are a senior medical officer delivering a briefing. Use a professional, steady pace with clear pronunciation of medical terminology. Sound authoritative yet accessible.
-
-TEXT TO SPEAK:
-${script}
-                `;
-
-                const ttsPayload = {
-                    contents: [{ parts: [{ text: ttsPrompt }] }],
-                    generationConfig: {
-                        responseModalities: ["AUDIO"],
-                        speechConfig: {
-                            voiceConfig: {
-                                prebuiltVoiceConfig: {
-                                    voiceName: "Aoede"
-                                }
-                            }
-                        }
-                    }
-                };
-
-                // Custom Fetch with Backoff for 503 and explicit 429 handling
-                let res;
-                let attempt = 0;
-                const delays = [500, 1000, 2000]; // 3 retries (0.5s, 1s, 2s)
-
-                while (true) {
-                    try {
-                        res = await fetch(TTS_ENDPOINT, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify(ttsPayload)
-                        });
-
-                        if (res.status === 503 && attempt < delays.length) {
-                             await new Promise(r => setTimeout(r, delays[attempt]));
-                             attempt++;
-                             continue;
-                        }
-
-                        break; // Exit loop if not 503 or retries exhausted
-
-                    } catch (netErr) {
-                         // Network error (offline?), distinct from HTTP error
-                         throw new Error("Network error during TTS fetch: " + netErr.message);
-                    }
-                }
-
-                // Handle HTTP Errors
-                if (!res.ok) {
-                     if (res.status === 429) {
-                         // Specific UI for Rate Limit
-                         progressContainer.classList.add('hidden');
-                         el('audioContainer').innerHTML += `<div class="p-4 bg-red-900/50 border border-red-700 text-red-200 rounded mt-2" role="alert" aria-live="assertive">Rate limit hit (free tier is 3 RPM). Wait ~60s or enable billing.</div>`;
-                         throw new Error("TTS Rate Limit Exceeded (429).");
-                     }
-
-                     const txt = await res.text().catch(()=> "");
-                     throw new Error(`TTS HTTP ${res.status} ${res.statusText} :: ${txt}`);
-                }
-
-                const ttsRes = await res.json();
-                
-                // Find Audio Part
-                const cand = ttsRes?.candidates?.[0];
-                const part = cand?.content?.parts?.find(p => p?.inlineData?.data);
-                if (!part) throw new Error("No AUDIO inlineData returned (no audio part in response).");
-
-                const b64  = part.inlineData.data;
-                const mime = part.inlineData.mimeType || "audio/pcm";
-                console.log("TTS mime:", mime);
+                const { data: b64, mimeType: mime = 'audio/pcm' } = await synthesizeSpeech(script);
 
                 // Decode Safe Base64
                 const bytes = b64ToBytes(b64);
@@ -1245,14 +958,8 @@ ${script}
                 if (scriptInterval) clearInterval(scriptInterval);
                 if (audioInterval) clearInterval(audioInterval);
                 
-                // Don't hide progress container if we showed the 429 error inside audioContainer,
-                // but usually we want to reset or show error.
-                // The 429 block above already appended error UI.
-                if (!err.message.includes("429")) {
-                     progressContainer.classList.add('hidden');
-                     alert("Audio generation failed: " + err.message);
-                }
-                console.error(err);
+                progressContainer.classList.add('hidden');
+                showToast('Audio generation failed. ' + err.message);
             } finally {
                 btn.disabled = false;
             }
@@ -1267,35 +974,12 @@ ${script}
             container.innerHTML = '<span class="animate-pulse">Dr. Holtkamp is thinking...</span>';
             container.classList.remove('hidden');
 
-            const prompt = `
-                Context: ${storedContext}
-                User Question: "${q}"
-                Role: Dr. Holtkamp.
-                Task: Answer the question comparing the trials mentioned above if relevant. Be concise.
-            `;
-
+            const prompt = makeFollowUpPrompt(q, storedContext, evidence.records);
             try {
-                // Follow-up Q&A via centralized API
-                const { text: rawFollowUp } = await callGeminiText(
-                    apiKey,
-                    "",
-                    prompt,
-                    3,
-                    false,
-                    {
-                        safetySettings: [
-                            { category: "HARM_CATEGORY_HARASSMENT",        threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_HATE_SPEECH",       threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-                        ],
-                        tools: [{ google_search: {} }],
-                        returnRaw: true,
-                    }
-                );
-                container.innerHTML = marked.parse(stripLatex(rawFollowUp)); // Apply cleaner here too
+                const answer = await callGeminiText('', prompt, { task: 'journal', maxOutputTokens: 3000 });
+                container.innerHTML = journalMarkdown(stripLatex(answer));
             } catch (err) {
-                container.innerText = "Error getting response.";
+                container.textContent = err.message;
             }
         });
 
@@ -1303,7 +987,7 @@ ${script}
         let loaderInterval;
         const LOADING_TIPS = [
             "Checking for retracted papers...",
-            "Cross-referencing 2024/2025 Guidelines...",
+            "Cross-referencing current Guidelines...",
             "Verifying P-values and Confidence Intervals...",
             "Synthesizing Clinical Pearls...",
             "Consulting the Evidence Matrix...",
@@ -1338,93 +1022,19 @@ ${script}
             showToast("Plan copied!");
         };
 
-        // --- Sharing Logic ---
-        // Need to be careful about inputs since they are dynamic
-        function getDynamicInputValues() {
-            const inputs = [];
-            if(dynamicInputs.innerHTML.trim() !== "") {
-                const labels = dynamicInputs.querySelectorAll('label');
-                const textInputs = dynamicInputs.querySelectorAll('input');
-                labels.forEach((label, i) => {
-                     inputs.push({
-                         label: label.innerText,
-                         value: textInputs[i] ? textInputs[i].value : ""
-                     });
-                });
-            }
-            return inputs;
-        }
-
-        function restoreDynamicInputs(savedInputs) {
-            dynamicInputs.innerHTML = '';
-            if(savedInputs && savedInputs.length) {
-                savedInputs.forEach((item, idx) => {
-                    dynamicInputs.innerHTML += `
-                        <div>
-                            <label class="block text-sm text-gray-400 mb-1" for="q${idx}">${item.label}</label>
-                            <input type="text" id="q${idx}" name="q${idx}" value="${item.value}" class="w-full bg-slate-800 border border-slate-600 rounded p-3 text-white focus:outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900" placeholder="Enter details...">
-                        </div>
-                    `;
-                });
-            }
-        }
-
-        try {
-            setupSharing({
-                apiKey: jsonBinKey,
-                getState: () => {
-                    return {
-                        initialQuestion: el('initialQuestion').value,
-                        dynamicInputs: getDynamicInputValues(),
-                        summaryContent: storedSummary,
-                        planContent: el('planContent').innerHTML,
-                        refsContent: el('refsContent').innerText,
-                        context: storedContext,
-                        currentStep: !el('results').classList.contains('hidden') ? 3
-                                   : !el('step2').classList.contains('hidden') ? 2 : 1
-                    };
-                },
-                restoreState: (state) => {
-                    el('initialQuestion').value = state.initialQuestion || "";
-
-                    if (state.dynamicInputs) {
-                        restoreDynamicInputs(state.dynamicInputs);
-                    }
-
-                    if (state.summaryContent) {
-                        storedSummary = state.summaryContent;
-                        storedContext = state.context || "";
-                        el('summaryContent').innerHTML = marked.parse(stripLatex(state.summaryContent));
-                        el('planContent').innerHTML = state.planContent || ""; // planContent is likely already HTML if saved via innerHTML? No, wait.
-                        // Actually, in getState above: planContent: el('planContent').innerHTML
-                        // So we can assign it back directly.
-                        // But in original logic, we parse markdown.
-                        // If we saved innerHTML, we restore innerHTML.
-                        el('planContent').innerHTML = state.planContent || "";
-                        el('refsContent').innerText = state.refsContent || "";
-
-                        // MathJax
-                        if(window.MathJax) MathJax.typesetPromise();
-                    }
-
-                    // Show correct step
-                    el('step1').classList.add('hidden');
-                    el('step2').classList.add('hidden');
-                    el('results').classList.add('hidden');
-
-                    if (state.currentStep === 3) {
-                        el('results').classList.remove('hidden');
-                    } else if (state.currentStep === 2) {
-                        el('step2').classList.remove('hidden');
-                    } else {
-                        el('step1').classList.remove('hidden');
-                    }
+        setupSharing({
+            journal: true,
+            getState: () => {
+                if (!storedSummary) {
+                    showToast('Generate a report first.');
+                    return null;
                 }
-            });
-        } catch (e) {
-            console.warn("Sharing disabled due to error:", e);
-        }
-
+                const sources = evidence.records
+                    .map(record => `- [${record.id}] ${record.title} — ${record.url}`)
+                    .join('\n');
+                return [storedSummary, storedPlan, '## Retrieved sources', sources].join('\n\n');
+            }
+        });
     </script>
 </body>
 </html>

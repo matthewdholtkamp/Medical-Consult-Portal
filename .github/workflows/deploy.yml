@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -24,16 +25,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Generate shared Gemini config
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Prepare existing public URLs for the authenticated portal
         env:
-          KEY_ADTMC: ${{ secrets.KEY_ADTMC }}
-          KEY_JSONBIN: ${{ secrets.KEY_JSONBIN }}
-        run: |
-          if [ -z "${KEY_ADTMC}" ]; then
-            echo "Missing required GitHub secret: KEY_ADTMC" >&2
-            exit 1
-          fi
-          bash ./generate_config.sh
+          MEDCON_PORTAL_ORIGIN: ${{ vars.MEDCON_PORTAL_ORIGIN }}
+        run: node backend/build-pages.mjs .medcon-pages
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -41,7 +41,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: '.'
+          path: .medcon-pages
 
       - name: Deploy to GitHub Pages
         id: deployment

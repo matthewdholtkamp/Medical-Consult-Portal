@@ -41,6 +41,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 <body class="bg-slate-900 text-zinc-200">
+    <p class="bg-amber-950 text-amber-100 text-center px-3 py-2 text-sm">Educational simulation only. Use fictional cases and never enter patient or sensitive information.</p>
 
     <div class="max-w-4xl mx-auto p-4 sm:p-8">
         
@@ -312,8 +313,7 @@
 
     <script type="module">
         import { setupSharing } from './js/sharing.js';
-        import { API_KEYS, GEMINI_MODEL_ID } from './js/config.js?v=secure';
-        import { callGeminiApi, callGeminiText } from './js/api.js';
+        import { callGeminiApi, callGeminiText, escapeHtml, safeHttpUrl } from './js/api.js';
 
         // --- State Management ---
         let intakeState = {
@@ -330,8 +330,6 @@
             generatedSoap: null
         };
 
-        const apiKey = API_KEYS.ADTMC;
-        const jsonBinKey = API_KEYS.JSONBIN;
 
         // --- DOM Elements ---
         const sections = {
@@ -479,7 +477,7 @@
                     Clinical Data: ${intakeState.clinicalVignette}
                 `;
 
-                const result = await callGeminiApi(apiKey, prompt, userContext);
+                const result = await callGeminiApi(prompt, userContext);
                 intakeState.questions = result.questions; // Save to state
                 
                 const container = document.getElementById('questions-container');
@@ -490,7 +488,7 @@
                     const qId = `question-input-${index}`;
 
                     let html = `<div class="bg-slate-900 p-4 rounded border border-slate-700 mb-4" data-q-index="${index}">
-                        <label class="block text-sm text-orange-300 mb-3 font-medium">${questionText}</label>
+                        <label class="block text-sm text-orange-300 mb-3 font-medium">${escapeHtml(questionText)}</label>
                         <div class="space-y-2 mb-3">`;
 
                     if (options.length > 0) {
@@ -498,8 +496,8 @@
                             const optId = `q-${index}-opt-${optIndex}`;
                             html += `
                             <label for="${optId}" class="flex items-start space-x-3 p-2 hover:bg-slate-800 rounded cursor-pointer group border border-transparent hover:border-slate-700 transition-all">
-                                <input type="checkbox" name="q-${index}-checkbox" id="${optId}" value="${opt}" class="mt-1 form-checkbox text-orange-500 bg-slate-700 border-slate-500 focus:ring-orange-500 q-checkbox">
-                                <span class="text-sm text-slate-300 group-hover:text-white transition-colors leading-tight">${opt}</span>
+                                <input type="checkbox" name="q-${index}-checkbox" id="${optId}" value="${escapeHtml(opt)}" class="mt-1 form-checkbox text-orange-500 bg-slate-700 border-slate-500 focus:ring-orange-500 q-checkbox">
+                                <span class="text-sm text-slate-300 group-hover:text-white transition-colors leading-tight">${escapeHtml(opt)}</span>
                             </label>`;
                         });
 
@@ -512,7 +510,7 @@
                     }
 
                     html += `</div>
-                        <input class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900" type="text" id="${qId}" data-q="${questionText}" class="w-full p-2 border border-slate-600 rounded bg-slate-700 text-white focus:border-orange-500 outline-none transition-colors ${options.length > 0 ? 'opacity-50 cursor-not-allowed' : ''}" placeholder="${options.length > 0 ? 'Check an option above, or check Other to type...' : 'Type answer...'}" ${options.length > 0 ? 'disabled' : ''}>
+                        <input class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900" type="text" id="${qId}" data-q="${escapeHtml(questionText)}" class="w-full p-2 border border-slate-600 rounded bg-slate-700 text-white focus:border-orange-500 outline-none transition-colors ${options.length > 0 ? 'opacity-50 cursor-not-allowed' : ''}" placeholder="${options.length > 0 ? 'Check an option above, or check Other to type...' : 'Type answer...'}" ${options.length > 0 ? 'disabled' : ''}>
                     </div>`;
 
                     container.innerHTML += html;
@@ -633,7 +631,7 @@
             `;
 
             try {
-                const result = await callGeminiApi(apiKey, systemPrompt, context);
+                const result = await callGeminiApi(systemPrompt, context, { task: 'consult' });
                 intakeState.generatedSoap = result;
                 renderReview(result);
                 showSection('review');
@@ -659,7 +657,7 @@
                              <div>
                                  <h3 class="font-bold text-red-200 uppercase tracking-wider text-sm">Critical Safety Alerts</h3>
                                  <ul class="list-disc ml-5 text-red-100 text-sm font-semibold mt-1">
-                                     ${soap.red_flags.map(f => `<li>${f}</li>`).join('')}
+                                     ${soap.red_flags.map(f => `<li>${escapeHtml(f)}</li>`).join('')}
                                  </ul>
                              </div>
                          </div>
@@ -678,10 +676,10 @@
                     <span class="text-orange-500 mr-2 font-bold">•</span>
                     <div class="flex-1">
                         <div class="flex justify-between">
-                            <strong class="text-white">${d.name} <span class="text-slate-500 text-xs font-normal ml-1">[${d.icd10}]</span></strong>
-                            <span class="text-xs font-mono text-orange-300 bg-slate-800 px-2 rounded">${d.likelihood}</span>
+                            <strong class="text-white">${escapeHtml(d.name)} <span class="text-slate-500 text-xs font-normal ml-1">[${escapeHtml(d.icd10)}]</span></strong>
+                            <span class="text-xs font-mono text-orange-300 bg-slate-800 px-2 rounded">${escapeHtml(d.likelihood)}</span>
                         </div>
-                        <p class="text-slate-400 text-xs">${d.desc}</p>
+                        <p class="text-slate-400 text-xs">${escapeHtml(d.desc)}</p>
                     </div>
                 </li>
             `).join('');
@@ -700,16 +698,16 @@
                     const val = typeof i === 'object' ? i.intervention : i;
                     const isChecked = typeof i === 'object' ? i.is_primary : true;
                     const rationale = typeof i === 'object' && i.rationale ? i.rationale : null;
-                    const safeRationale = rationale ? rationale.replace(/"/g, '&quot;') : '';
+                    const safeRationale = escapeHtml(rationale);
 
                     let html = `
                         <label class="flex items-start space-x-2 p-2 rounded hover:bg-slate-800 cursor-pointer border border-transparent hover:border-slate-700 transition-colors">
-                            <input type="checkbox" ${isChecked ? 'checked' : ''} class="mt-1 text-orange-600 rounded focus:ring-orange-500 item-check" data-cat="${category}" data-val="${val}" data-rationale="${safeRationale}">
+                            <input type="checkbox" ${isChecked ? 'checked' : ''} class="mt-1 text-orange-600 rounded focus:ring-orange-500 item-check" data-cat="${category}" data-val="${escapeHtml(val)}" data-rationale="${safeRationale}">
                             <div class="flex flex-col">
-                                <span class="text-sm ${isChecked ? 'text-slate-200 font-medium' : 'text-slate-400'} leading-tight">${val}</span>`;
+                                <span class="text-sm ${isChecked ? 'text-slate-200 font-medium' : 'text-slate-400'} leading-tight">${escapeHtml(val)}</span>`;
 
                     if (rationale) {
-                        html += `<span class="text-xs text-slate-400 italic mt-1 leading-tight"><i aria-hidden="true" class="fa-solid fa-lightbulb text-yellow-500/50 mr-1"></i>${rationale}</span>`;
+                        html += `<span class="text-xs text-slate-400 italic mt-1 leading-tight"><i aria-hidden="true" class="fa-solid fa-lightbulb text-yellow-500/50 mr-1"></i>${escapeHtml(rationale)}</span>`;
                     }
 
                     html += `</div></label>`;
@@ -805,14 +803,14 @@
                 }
             }
 
-            document.getElementById('final-note-content').textContent = note;
+            document.getElementById('final-note-content').textContent = 'EDUCATIONAL SIMULATION\n\n' + note;
 
             // References (Separate Section)
             const refList = document.getElementById('references-list');
             refList.innerHTML = '';
             if (soap.references && soap.references.length > 0) {
                 soap.references.forEach(ref => {
-                    refList.innerHTML += `<li><a href="${ref.url}" target="_blank" class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 text-blue-400 hover:underline">${ref.title}</a></li>`;
+                    refList.innerHTML += `<li><a href="${safeHttpUrl(ref.url)}" target="_blank" rel="noopener noreferrer" class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 text-blue-400 hover:underline">${escapeHtml(ref.title)}</a></li>`;
                 });
                 document.getElementById('references-container').classList.remove('hidden');
             } else {
@@ -834,7 +832,7 @@
             const context = `Current Context: Patient with ${intakeState.chiefComplaint}. The user asks: ${query}`;
 
             try {
-                const answer = await callGeminiText(apiKey, sysPrompt, context);
+                const answer = await callGeminiText(sysPrompt, context, { task: 'consult' });
                 responseBox.textContent = `AI: ${answer}`;
             } catch(e) {
                 responseBox.textContent = "Error getting response.";
@@ -928,7 +926,6 @@
         }
 
         setupSharing({
-            apiKey: jsonBinKey,
             getState: () => {
                 updateStateFromDOM();
                 return {
@@ -940,135 +937,6 @@
                     finalNoteContent: document.getElementById('final-note-content').textContent,
                     refineHistory: document.getElementById('refine-response').textContent
                 };
-            },
-            restoreState: (saved) => {
-                if (saved.intakeState) Object.assign(intakeState, saved.intakeState);
-
-                // Backwards compatibility
-                if (intakeState.chiefComplaint && !intakeState.clinicalVignette) {
-                    intakeState.clinicalVignette = `CC/HPI: ${intakeState.chiefComplaint}\n`;
-                    if(intakeState.vitals) intakeState.clinicalVignette += `Vitals: ${intakeState.vitals}\n`;
-                    if(intakeState.physicalExam) intakeState.clinicalVignette += `Exam: ${intakeState.physicalExam}\n`;
-                    if(intakeState.meds) intakeState.clinicalVignette += `Meds: ${intakeState.meds}\n`;
-                    if(intakeState.allergies) intakeState.clinicalVignette += `Allergies: ${intakeState.allergies}\n`;
-                    if(intakeState.pmh) intakeState.clinicalVignette += `PMH: ${intakeState.pmh}\n`;
-                    if(intakeState.priorLabs) intakeState.clinicalVignette += `Labs: ${intakeState.priorLabs}\n`;
-                }
-
-                // Restore Intake Inputs
-                document.getElementById('location-input').value = intakeState.location || "CTMC";
-                document.getElementById('clinical-vignette').value = intakeState.clinicalVignette || "";
-
-                // Restore Questions if they exist
-                if (intakeState.questions && intakeState.questions.length > 0) {
-                    const container = document.getElementById('questions-container');
-                    container.innerHTML = '';
-                    intakeState.questions.forEach((qObj, index) => {
-                        const questionText = typeof qObj === 'string' ? qObj : qObj.question;
-                        const options = typeof qObj === 'string' ? [] : (qObj.options || []);
-                        const ansObj = intakeState.answers ? intakeState.answers.find(a => a.q === questionText) : null;
-                        const val = ansObj ? ansObj.a : "";
-                        const qId = `question-input-${index}`;
-
-                        // Split multiple answers if they were joined by ', '
-                        const valArr = val ? val.split(',').map(s => s.trim()) : [];
-
-                        let html = `<div class="bg-slate-900 p-4 rounded border border-slate-700 mb-4" data-q-index="${index}">
-                            <label class="block text-sm text-orange-300 mb-3 font-medium">${questionText}</label>
-                            <div class="space-y-2 mb-3">`;
-
-                        let isOtherSelected = false;
-                        let otherText = val;
-
-                        if (options.length > 0) {
-                            options.forEach((opt, optIndex) => {
-                                const optId = `q-${index}-opt-${optIndex}`;
-                                const isChecked = valArr.includes(opt);
-                                if (isChecked) {
-                                    // Remove this from otherText to isolate the custom part
-                                    otherText = otherText.replace(opt, '').replace(/^,|,$/g, '').trim();
-                                    otherText = otherText.replace(/, ,/g, ',').replace(/^,\s*/, '').replace(/,\s*$/, '').trim();
-                                }
-
-                                html += `
-                                <label for="${optId}" class="flex items-start space-x-3 p-2 hover:bg-slate-800 rounded cursor-pointer group border border-transparent hover:border-slate-700 transition-all">
-                                    <input type="checkbox" name="q-${index}-checkbox" id="${optId}" value="${opt}" ${isChecked ? 'checked' : ''} class="mt-1 form-checkbox text-orange-500 bg-slate-700 border-slate-500 focus:ring-orange-500 q-checkbox">
-                                    <span class="text-sm text-slate-300 group-hover:text-white transition-colors leading-tight">${opt}</span>
-                                </label>`;
-                            });
-
-                            const otherId = `q-${index}-opt-other`;
-                            if (otherText && otherText.length > 0) isOtherSelected = true;
-
-                            html += `
-                                <label for="${otherId}" class="flex items-start space-x-3 p-2 hover:bg-slate-800 rounded cursor-pointer group border border-transparent hover:border-slate-700 transition-all">
-                                    <input type="checkbox" name="q-${index}-checkbox" id="${otherId}" value="other" ${isOtherSelected ? 'checked' : ''} class="mt-1 form-checkbox text-orange-500 bg-slate-700 border-slate-500 focus:ring-orange-500 q-checkbox-other">
-                                    <span class="text-sm text-slate-300 group-hover:text-white transition-colors leading-tight">Other (Type below)</span>
-                                </label>`;
-                        }
-
-                        const shouldDisableText = options.length > 0 && !isOtherSelected;
-                        const textValue = isOtherSelected ? otherText : (options.length === 0 ? val : "");
-
-                        html += `</div>
-                            <input type="text" id="${qId}" data-q="${questionText}" value="${textValue}" class="w-full p-2 border border-slate-600 rounded bg-slate-700 text-white focus:border-orange-500 outline-none transition-colors ${shouldDisableText ? 'opacity-50 cursor-not-allowed' : ''} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900" placeholder="${options.length > 0 ? 'Check an option above, or check Other to type...' : 'Type answer...'}" ${shouldDisableText ? 'disabled' : ''}>
-                        </div>`;
-
-                        container.innerHTML += html;
-                    });
-
-                    document.querySelectorAll('.q-checkbox-other').forEach(checkbox => {
-                        checkbox.addEventListener('change', (e) => {
-                            const index = e.target.closest('[data-q-index]').dataset.qIndex;
-                            const textInput = document.getElementById(`question-input-${index}`);
-
-                            if (e.target.checked) {
-                                textInput.disabled = false;
-                                textInput.classList.remove('opacity-50', 'cursor-not-allowed');
-                                textInput.placeholder = "Type your answer here...";
-                                textInput.focus();
-                            } else {
-                                textInput.disabled = true;
-                                textInput.classList.add('opacity-50', 'cursor-not-allowed');
-                                textInput.placeholder = "Check an option above, or check Other to type...";
-                            }
-                        });
-                    });
-                }
-
-                // Restore Generated Plan/Review
-                if (intakeState.generatedSoap) {
-                    renderReview(intakeState.generatedSoap);
-
-                    // Apply Modifications
-                    if (saved.planModifications) {
-                        const mods = saved.planModifications;
-                        document.getElementById('profile-days').value = mods.profDays || "";
-
-                        const applyChecks = (cat, items) => {
-                            if (!items) return;
-                            document.querySelectorAll(`.item-check[data-cat="${cat}"]`).forEach(cb => {
-                                cb.checked = items.includes(cb.dataset.val);
-                            });
-                        };
-                        applyChecks('disposition', mods.disposition);
-                        applyChecks('workup', mods.workup);
-                        applyChecks('treatment', mods.treatment);
-                        applyChecks('profile', mods.profile);
-                    }
-                }
-
-                // Restore Final Note
-                if (saved.finalNoteContent) {
-                    document.getElementById('final-note-content').textContent = saved.finalNoteContent;
-                }
-                if (saved.refineHistory) {
-                    document.getElementById('refine-response').textContent = saved.refineHistory;
-                    document.getElementById('refine-response').classList.remove('hidden');
-                }
-
-                // Show Section
-                showSection(saved.currentSection || 'intake');
             }
         });
 

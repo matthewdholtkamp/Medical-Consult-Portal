@@ -42,6 +42,7 @@
     </style>
 </head>
 <body class="bg-slate-900 text-slate-200">
+    <p class="bg-amber-950 text-amber-100 text-center px-3 py-2 text-sm">Educational simulation only. Use fictional cases and never enter patient or sensitive information.</p>
 
     <div class="max-w-5xl mx-auto p-4 sm:p-8">
         
@@ -316,12 +317,9 @@
 
     <script type="module">
         import { setupSharing } from './js/sharing.js';
-        import { API_KEYS } from './js/config.js?v=secure';
-        import { callGeminiApi, callGeminiText } from './js/api.js';
+        import { callGeminiApi, callGeminiText, escapeHtml, safeHttpUrl } from './js/api.js';
 
         // --- Global State ---
-        const apiKey = API_KEYS.PSYCHIATRY;
-        const jsonBinKey = API_KEYS.JSONBIN;
         
         let state = {
             location: "",
@@ -475,7 +473,7 @@
             `;
 
             try {
-                const result = await callGeminiApi(apiKey, prompt, context);
+                const result = await callGeminiApi(prompt, context);
                 const container = document.getElementById('questions-container');
                 container.innerHTML = '';
                 result.questions.forEach((qObj, index) => {
@@ -484,7 +482,7 @@
                     const qId = `question-input-${index}`;
 
                     let html = `<div class="bg-slate-900 p-4 rounded border border-slate-700 mb-4" data-q-index="${index}">
-                        <label class="block text-sm text-indigo-300 mb-3 font-medium">${questionText}</label>
+                        <label class="block text-sm text-indigo-300 mb-3 font-medium">${escapeHtml(questionText)}</label>
                         <div class="space-y-2 mb-3">`;
 
                     if (options.length > 0) {
@@ -492,8 +490,8 @@
                             const optId = `q-${index}-opt-${optIndex}`;
                             html += `
                             <label for="${optId}" class="flex items-start space-x-3 p-2 hover:bg-slate-800 rounded cursor-pointer group border border-transparent hover:border-slate-600 transition-all">
-                                <input type="checkbox" name="q-${index}-checkbox" id="${optId}" value="${opt}" class="mt-1 form-checkbox text-sky-600 bg-slate-700 border-slate-500 focus:ring-indigo-500 q-checkbox">
-                                <span class="text-sm text-slate-300 group-hover:text-white transition-colors leading-tight">${opt}</span>
+                                <input type="checkbox" name="q-${index}-checkbox" id="${optId}" value="${escapeHtml(opt)}" class="mt-1 form-checkbox text-sky-600 bg-slate-700 border-slate-500 focus:ring-indigo-500 q-checkbox">
+                                <span class="text-sm text-slate-300 group-hover:text-white transition-colors leading-tight">${escapeHtml(opt)}</span>
                             </label>`;
                         });
 
@@ -506,7 +504,7 @@
                     }
 
                     html += `</div>
-                        <input class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900" type="text" id="${qId}" data-q="${questionText}" class="w-full p-2 border-b border-slate-600 bg-slate-800 text-white focus:border-indigo-500 outline-none transition-colors rounded ${options.length > 0 ? 'opacity-50 cursor-not-allowed' : ''}" placeholder="${options.length > 0 ? 'Check an option above, or check Other to type...' : 'Type answer...'}" ${options.length > 0 ? 'disabled' : ''}>
+                        <input class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900" type="text" id="${qId}" data-q="${escapeHtml(questionText)}" class="w-full p-2 border-b border-slate-600 bg-slate-800 text-white focus:border-indigo-500 outline-none transition-colors rounded ${options.length > 0 ? 'opacity-50 cursor-not-allowed' : ''}" placeholder="${options.length > 0 ? 'Check an option above, or check Other to type...' : 'Type answer...'}" ${options.length > 0 ? 'disabled' : ''}>
                     </div>`;
 
                     container.innerHTML += html;
@@ -634,7 +632,7 @@
             `;
 
             try {
-                const result = await callGeminiApi(apiKey, systemPrompt, contextData);
+                const result = await callGeminiApi(systemPrompt, contextData, { task: 'consult' });
                 state.generatedPlan = result;
                 renderReview(result);
                 showSection('review');
@@ -678,8 +676,8 @@
             
             document.getElementById('review-ddx-list').innerHTML = soap.assessment.ddx.map(d => `
                 <li class="flex justify-between items-start border-b border-slate-800 pb-1">
-                    <span><span class="text-teal-400 font-bold">${d.name}</span> <span class="text-slate-600 text-xs">[${d.icd10}]</span></span>
-                    <span class="text-xs bg-slate-700 px-2 py-0.5 rounded text-slate-300">${d.likelihood}</span>
+                    <span><span class="text-teal-400 font-bold">${escapeHtml(d.name)}</span> <span class="text-slate-600 text-xs">[${escapeHtml(d.icd10)}]</span></span>
+                    <span class="text-xs bg-slate-700 px-2 py-0.5 rounded text-slate-300">${escapeHtml(d.likelihood)}</span>
                 </li>`).join('');
 
             // Checkboxes Helper
@@ -687,8 +685,8 @@
                 const el = document.getElementById(id);
                 el.innerHTML = items.map(i => `
                     <label class="flex items-start space-x-3 p-2 hover:bg-slate-800 rounded cursor-pointer group">
-                        <input type="checkbox" checked class="mt-1 form-checkbox text-teal-600 rounded bg-slate-700 border-slate-500 focus:ring-teal-500 item-check" data-cat="${cat}" data-val="${i}">
-                        <span class="text-sm text-slate-300 group-hover:text-white transition-colors">${i}</span>
+                        <input type="checkbox" checked class="mt-1 form-checkbox text-teal-600 rounded bg-slate-700 border-slate-500 focus:ring-teal-500 item-check" data-cat="${cat}" data-val="${escapeHtml(i)}">
+                        <span class="text-sm text-slate-300 group-hover:text-white transition-colors">${escapeHtml(i)}</span>
                     </label>
                 `).join('');
             };
@@ -762,14 +760,14 @@
             note += `\nSafety Plan / Instructions:\n`;
             if (soap.plan.profile.instructions) { if (Array.isArray(soap.plan.profile.instructions)) { soap.plan.profile.instructions.forEach(i => note += `- ${i}\n`); } else { note += `- ${soap.plan.profile.instructions}\n`; } }
 
-            document.getElementById('final-note-content').textContent = note;
+            document.getElementById('final-note-content').textContent = 'EDUCATIONAL SIMULATION\n\n' + note;
 
             // Refs
             const refList = document.getElementById('references-list');
             refList.innerHTML = '';
             if(soap.references && soap.references.length) {
                 soap.references.forEach(r => {
-                    refList.innerHTML += `<li><a href="${r.url}" target="_blank" class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 text-teal-400 hover:underline">${r.title}</a></li>`;
+                    refList.innerHTML += `<li><a href="${safeHttpUrl(r.url)}" target="_blank" rel="noopener noreferrer" class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 text-teal-400 hover:underline">${escapeHtml(r.title)}</a></li>`;
                 });
                 document.getElementById('references-container').classList.remove('hidden');
             } else {
@@ -790,7 +788,7 @@
             const ctx = `Patient Context: ${state.hpi}. Plan: ${JSON.stringify(state.generatedPlan.plan)}. Question: ${q}`;
             
             try {
-                const ans = await callGeminiText(apiKey, sys, ctx);
+                const ans = await callGeminiText(sys, ctx, { task: 'consult' });
                 box.textContent = `Psych: ${ans}`;
             } catch(e) {
                 box.textContent = "Connection error.";
@@ -829,7 +827,6 @@
         }
 
         setupSharing({
-            apiKey: jsonBinKey,
             getState: () => {
                 state.location = document.getElementById('location-input').value;
                 state.hpi = document.getElementById('initial-symptoms').value;
@@ -882,120 +879,6 @@
                     finalNoteContent: document.getElementById('final-note-content').textContent,
                     refineHistory: document.getElementById('refine-response').textContent
                 };
-            },
-            restoreState: (saved) => {
-                if(saved.appState) Object.assign(state, saved.appState);
-
-                document.getElementById('location-input').value = state.location || "ER";
-                document.getElementById('initial-symptoms').value = state.hpi || "";
-                document.getElementById('safety-input').value = state.safety || "";
-                document.getElementById('mse-input').value = state.mse || "";
-                document.getElementById('tox-input').value = state.tox || "";
-                document.getElementById('med-hx-input').value = state.medHx || "";
-                document.getElementById('psych-hx-input').value = state.psychHx || "";
-
-                if (state.questions && state.questions.length > 0) {
-                    const container = document.getElementById('questions-container');
-                    container.innerHTML = '';
-                    state.questions.forEach((qObj, index) => {
-                    const questionText = typeof qObj === 'string' ? qObj : qObj.question;
-                    const options = typeof qObj === 'string' ? [] : (qObj.options || []);
-                    const ansObj = state.answers ? state.answers.find(a => a.q === questionText) : null;
-                    const val = ansObj ? ansObj.a : "";
-                    const qId = `question-input-${index}`;
-
-                    const valArr = val ? val.split(',').map(s => s.trim()) : [];
-
-                    let html = `<div class="bg-slate-900 p-4 rounded border border-slate-700 mb-4" data-q-index="${index}">
-                        <label class="block text-sm text-indigo-300 mb-3 font-medium">${questionText}</label>
-                        <div class="space-y-2 mb-3">`;
-
-                    let isOtherSelected = false;
-                    let otherText = val;
-
-                    if (options.length > 0) {
-                        options.forEach((opt, optIndex) => {
-                            const optId = `q-${index}-opt-${optIndex}`;
-                            const isChecked = valArr.includes(opt);
-                            if (isChecked) {
-                                otherText = otherText.replace(opt, '').replace(/^,|,$/g, '').trim();
-                                otherText = otherText.replace(/, ,/g, ',').replace(/^, */, '').replace(/, *$/, '').trim();
-                            }
-
-                            html += `
-                            <label for="${optId}" class="flex items-start space-x-3 p-2 hover:bg-slate-800 rounded cursor-pointer group border border-slate-600 transition-all">
-                                <input type="checkbox" name="q-${index}-checkbox" id="${optId}" value="${opt}" ${isChecked ? 'checked' : ''} class="mt-1 form-checkbox text-sky-600 bg-slate-700 border-slate-500 focus:ring-indigo-500 q-checkbox">
-                                <span class="text-sm text-slate-300 group-hover:text-white transition-colors leading-tight">${opt}</span>
-                            </label>`;
-                        });
-
-                        const otherId = `q-${index}-opt-other`;
-                        if (otherText && otherText.length > 0) isOtherSelected = true;
-
-                        html += `
-                            <label for="${otherId}" class="flex items-start space-x-3 p-2 hover:bg-slate-800 rounded cursor-pointer group border border-slate-600 transition-all">
-                                <input type="checkbox" name="q-${index}-checkbox" id="${otherId}" value="other" ${isOtherSelected ? 'checked' : ''} class="mt-1 form-checkbox text-sky-600 bg-slate-700 border-slate-500 focus:ring-indigo-500 q-checkbox-other">
-                                <span class="text-sm text-slate-300 group-hover:text-white transition-colors leading-tight">Other (Type below)</span>
-                            </label>`;
-                    }
-
-                    const shouldDisableText = options.length > 0 && !isOtherSelected;
-                    const textValue = isOtherSelected ? otherText : (options.length === 0 ? val : "");
-
-                    html += `</div>
-                        <input type="text" id="${qId}" data-q="${questionText}" value="${textValue}" class="w-full p-2 border-b border-slate-600 bg-slate-800 text-white focus:border-indigo-500 outline-none transition-colors rounded ${shouldDisableText ? 'opacity-50 cursor-not-allowed' : ''} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900" placeholder="${options.length > 0 ? 'Check an option above, or check Other to type...' : 'Type answer...'}" ${shouldDisableText ? 'disabled' : ''}>
-                    </div>`;
-
-                    container.innerHTML += html;
-                });
-
-                document.querySelectorAll('.q-checkbox-other').forEach(checkbox => {
-                    checkbox.addEventListener('change', (e) => {
-                        const index = e.target.closest('[data-q-index]').dataset.qIndex;
-                        const textInput = document.getElementById(`question-input-${index}`);
-
-                        if (e.target.checked) {
-                            textInput.disabled = false;
-                            textInput.classList.remove('opacity-50', 'cursor-not-allowed');
-                            textInput.placeholder = "Type your answer here...";
-                            textInput.focus();
-                        } else {
-                            textInput.disabled = true;
-                            textInput.classList.add('opacity-50', 'cursor-not-allowed');
-                            textInput.placeholder = "Check an option above, or check Other to type...";
-                        }
-                    });
-                });
-                }
-
-                if (state.generatedPlan) {
-                    renderReview(state.generatedPlan);
-
-                    if (saved.planModifications) {
-                        const mods = saved.planModifications;
-                        document.getElementById('profile-days').value = mods.days || "";
-
-                        const applyChecks = (cat, items) => {
-                            if (!items) return;
-                            document.querySelectorAll(`.item-check[data-cat="${cat}"]`).forEach(cb => {
-                                cb.checked = items.includes(cb.dataset.val);
-                            });
-                        };
-                        applyChecks('workup', mods.workup);
-                        applyChecks('treatment', mods.treatment);
-                        applyChecks('profile', mods.profile);
-                    }
-                }
-
-                if (saved.finalNoteContent) {
-                    document.getElementById('final-note-content').textContent = saved.finalNoteContent;
-                }
-                if (saved.refineHistory) {
-                    document.getElementById('refine-response').textContent = saved.refineHistory;
-                    document.getElementById('refine-response').classList.remove('hidden');
-                }
-
-                showSection(saved.currentSection || 'intake');
             }
         });
 

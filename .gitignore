@@ -1,8 +1,5 @@
 .env
 
-# Deploy-time generated config (contains injected API key)
-js/config.js
-
 # Server logs
 server.log
 *.log
@@ -19,3 +16,12 @@ write_*.py
 
 # Old Jules tooling
 .Jules/
+
+# Server credentials and output directories
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+.medcon-assets/
+.medcon-pages/
+.wrangler/

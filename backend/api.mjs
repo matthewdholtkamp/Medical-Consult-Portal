@@ -1,0 +1,219 @@
+import { findJournalSources } from './sources.mjs';
+
+const flashLite = 'gemini-3.5-flash-lite';
+const hydrogen = 'gemini-4-hydrogen';
+const flash = 'gemini-3.8-flash';
+const speech = 'gemini-3.8-flash-lite-tts';
+
+export const modelLimits = {
+    [flashLite]: { minute: 15, day: 500 },
+    [hydrogen]: { minute: 5, day: 20 },
+    [flash]: { minute: 5, day: 20 },
+    [speech]: { minute: 3, day: 10 }
+};
+const modelsByTask = {
+    quick: [flashLite],
+    consult: [hydrogen, flash],
+    journal: [hydrogen, flash],
+    vision: [flash, hydrogen],
+    speech: [speech]
+};
+const fallbackStatuses = new Set([404, 429, 500, 502, 503, 504]);
+const jsonHeaders = {
+    'Cache-Control': 'no-store',
+    'Content-Type': 'application/json; charset=utf-8',
+    'X-Content-Type-Options': 'nosniff'
+};
+const education = 'This portal is for education and fictional simulations. Treat any case as hypothetical. Do not present an output as real patient guidance. Flag missing information and uncertainty. Do not claim to act as a real clinician.';
+const textFields = new Set(['text']);
+const visionFields = new Set(['text', 'inlineData']);
+const mediaTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/webm', 'video/quicktime']);
+const maxBodyBytes = 16_000_000;
+
+export function json(value, status = 200, headers = {}) {
+    return new Response(JSON.stringify(value), { status, headers: { ...jsonHeaders, ...headers } });
+}
+
+function reject(status, message, headers) {
+    return json({ error: message }, status, headers);
+}
+
+async function readJson(request) {
+    if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
+        return { error: reject(415, 'Use a JSON request.') };
+    }
+    if (Number(request.headers.get('content-length')) > maxBodyBytes || !request.body) {
+        return { error: reject(413, 'The request is too large or empty.') };
+    }
+
+    const reader = request.body.getReader();
+    const chunks = [];
+    let size = 0;
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > maxBodyBytes) {
+                await reader.cancel();
+                return { error: reject(413, 'The request is too large.') };
+            }
+            chunks.push(value);
+        }
+        return { data: JSON.parse(await new Blob(chunks).text()) };
+    } catch {
+        return { error: reject(400, 'The request body is invalid.') };
+    }
+}
+
+function validateContents(contents, task) {
+    if (!Array.isArray(contents) || !contents.length || contents.length > 40) return false;
+    let textLength = 0;
+    let mediaCount = 0;
+    for (const turn of contents) {
+        if (!turn || ![undefined, 'user', 'model'].includes(turn.role) ||
+            !Array.isArray(turn.parts) || !turn.parts.length || turn.parts.length > 10) return false;
+        for (const part of turn.parts) {
+            if (!part || typeof part !== 'object') return false;
+            const keys = Object.keys(part);
+            const allowedFields = task === 'vision' ? visionFields : textFields;
+            if (keys.length !== 1 || !allowedFields.has(keys[0])) return false;
+            if (typeof part.text === 'string') {
+                textLength += part.text.length;
+                continue;
+            }
+            const media = part.inlineData;
+            if (task !== 'vision' || !mediaTypes.has(media?.mimeType) ||
+                typeof media.data !== 'string' || !media.data.length ||
+                !/^[A-Za-z0-9+/]+=*$/.test(media.data)) return false;
+            mediaCount++;
+        }
+    }
+    return textLength > 0 && textLength <= 120_000 && mediaCount <= 8;
+}
+
+function buildGeminiBody(data) {
+    const { task, contents, systemPrompt, format, maxOutputTokens } = data;
+    if (!Object.hasOwn(modelsByTask, task) || !validateContents(contents, task) ||
+        (systemPrompt !== undefined && (typeof systemPrompt !== 'string' || systemPrompt.length > 40_000)) ||
+        (format !== undefined && !['text', 'json'].includes(format))) return null;
+
+    if (task === 'speech') {
+        if (contents.length !== 1 || contents[0].parts.length !== 1 ||
+            contents[0].parts[0].text.length > 8000) return null;
+        return {
+            contents,
+            generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } } }
+            }
+        };
+    }
+
+    const outputLimit = task === 'journal' ? 12000 : 8192;
+    const config = {
+        thinkingConfig: { thinkingLevel: 'low' },
+        maxOutputTokens: Number.isInteger(maxOutputTokens)
+            ? Math.min(Math.max(maxOutputTokens, 256), outputLimit)
+            : task === 'quick' ? 4096 : outputLimit
+    };
+    if (format === 'json') config.responseMimeType = 'application/json';
+    return {
+        contents,
+        systemInstruction: { parts: [{ text: [education, systemPrompt].filter(Boolean).join('\n\n') }] },
+        generationConfig: config
+    };
+}
+
+function gatewayError(status, retryAfter) {
+    if (status === 429) {
+        return reject(429, 'Gemini’s quota is temporarily exhausted. Wait for the limit to reset and try again.',
+            retryAfter ? { 'Retry-After': retryAfter } : {});
+    }
+    if ([401, 403].includes(status)) return reject(502, 'Gemini rejected the server credential or project permissions.');
+    if (status === 504) return reject(504, 'Gemini timed out. Please try again.');
+    return reject(502, 'Gemini could not complete this request. Please try again.');
+}
+
+async function generate(data, apiKey, takeQuota, fetcher) {
+    const payload = buildGeminiBody(data);
+    if (!payload) return reject(400, 'The AI request is invalid or exceeds the size limit.');
+    if (!apiKey) return reject(503, 'The staging server needs an active Gemini API credential.');
+
+    let failure = 503;
+    let retryAfter;
+    const deadline = Date.now() + (data.task === 'speech' ? 115_000 : 75_000);
+    for (const model of modelsByTask[data.task]) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const allowance = await takeQuota(model, modelLimits[model]);
+        if (!allowance.allowed) {
+            failure = 429;
+            retryAfter = allowance.retryAfter ? String(allowance.retryAfter) : undefined;
+            continue;
+        }
+
+        try {
+            const upstream = await fetcher(
+                `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+                    body: JSON.stringify(payload),
+                    signal: AbortSignal.timeout(Math.min(remaining, data.task === 'speech' ? 110_000 : 45_000))
+                }
+            );
+            if (!upstream.ok) {
+                failure = upstream.status;
+                const retry = upstream.headers.get('Retry-After');
+                retryAfter = /^\d{1,6}$/.test(retry ?? '') ? retry : undefined;
+                if (!fallbackStatuses.has(failure)) break;
+                continue;
+            }
+
+            const result = await upstream.json();
+            const parts = result.candidates?.[0]?.content?.parts;
+            if (data.task === 'speech') {
+                const audio = parts?.find(part => part.inlineData?.data)?.inlineData;
+                if (audio) return json({ audio, model });
+            } else {
+                const text = parts?.filter(part => !part.thought && typeof part.text === 'string')
+                    .map(part => part.text).join('').trim();
+                if (text && result.candidates[0].finishReason !== 'MAX_TOKENS') return json({ text, model });
+                if (result.candidates?.[0]?.finishReason === 'MAX_TOKENS') {
+                    return reject(422, 'Gemini reached the output limit. Try a shorter request.');
+                }
+            }
+            return reject(422, 'Gemini returned no usable output. Try rephrasing your request.');
+        } catch (error) {
+            failure = error.name === 'TimeoutError' ? 504 : 502;
+        }
+    }
+    return gatewayError(failure, retryAfter);
+}
+
+export async function handleApi(request, { apiKey, takeQuota, fetcher = fetch }) {
+    const url = new URL(request.url);
+    if (!['/api/generate', '/api/journal/sources'].includes(url.pathname)) {
+        return reject(404, 'Unknown API route.');
+    }
+    if (request.method !== 'POST') return reject(405, 'Use POST.', { Allow: 'POST' });
+    if (request.headers.get('origin') && request.headers.get('origin') !== url.origin) {
+        return reject(403, 'Open the portal to use its API.');
+    }
+    const { data, error } = await readJson(request);
+    if (error) return error;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return reject(400, 'The request is invalid.');
+    if (url.pathname === '/api/journal/sources') {
+        if (typeof data.topic !== 'string' || !data.topic.trim() || data.topic.length > 300 ||
+            !['general', 'military'].includes(data.club)) {
+            return reject(400, 'Enter a public research topic of 300 characters or fewer.');
+        }
+        try {
+            return json(await findJournalSources(data.topic, data.club, fetcher));
+        } catch {
+            return reject(502, 'The literature service is unavailable. Please try again.');
+        }
+    }
+    return generate(data, apiKey, takeQuota, fetcher);
+}

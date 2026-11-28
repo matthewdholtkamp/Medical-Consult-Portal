@@ -1,63 +1,31 @@
-# MedCon Portal - AI Medical Specialist Consult Portal
+# MedCon Portal
 
-## Overview
-MedCon Portal is a comprehensive, AI-powered platform designed to assist medical providers (particularly in military treatment facilities) with clinical decision support, consult note generation, and access to medical resources. It leverages the Gemini API to simulate specialist consultations and provide evidence-based guidance.
+MedCon is an educational simulator for fictional consults and public medical literature. Use synthetic cases and images. Keep patient data, Army CUI, and sensitive information out of this portal.
 
-## ⚠️ Important Disclaimer
-**This platform is NOT HIPAA compliant.**
-*   Do **NOT** enter Protected Health Information (PHI).
-*   Use only de-identified patient data.
-*   This tool is for educational and decision support purposes only and does not replace clinical judgment.
+## Local staging
 
-## Features
-*   **Dashboard**: Central hub featuring "Ask Dr. Holtkamp," an AI clinical assistant for queries based on medical guidelines.
-*   **Consult Generators**: Specialized modules for various departments including:
-    *   Internal Medicine
-    *   ICU (Critical Care)
-    *   Cardiology
-    *   Neurology
-    *   Pediatrics
-    *   Psychiatry
-    *   Orthopedics
-    *   Rheumatology
-    *   ADTMC / ADTMC+ (Sick call services)
-*   **Journal Clubs**: Access to summaries and breakdowns of recent medical literature (General and Military Medicine).
-*   **Quick References**: Direct links to essential tools like Tricare Formulary, MedCalc, OpenEvidence, PubMed AI, and military-specific resources (Genesis, MODS).
+Use Node.js 24 or later. Supply an active Gemini API key in an owner-readable environment file outside the checkout. Store the key as `GEMINI_API_KEY`. Local staging listens on the loopback address only.
 
-## Technologies
-*   **Frontend**: HTML5, JavaScript (Vanilla)
-*   **Styling**: Tailwind CSS (via CDN)
-*   **AI Integration**: Google Gemini API
-*   **Icons**: Google Material Symbols, Font Awesome
+```sh
+node --env-file=/path/to/medcon-gemini.env backend/stage.mjs
+node --test backend/test/staging.test.mjs
+```
 
-## File Structure
-*   `index.html`: Main dashboard and navigation hub.
-*   `[specialty].html`: Individual consult generator pages (e.g., `cardiology.html`, `icu.html`).
-*   `journalclub.html` / `journalclub_mil.html`: Journal club pages.
+Open `http://127.0.0.1:4178/`. `MEDCON_PORT` overrides the port. The tests use synthetic model responses and test records. Live tests should use fictional consult cases and public research topics.
 
-## Usage
-1.  Open `index.html` in a modern web browser.
-2.  Acknowledge the disclaimer regarding PHI.
-3.  Use the sidebar to navigate between the Dashboard, Consult Generator, and Journal Clubs.
-4.  **Dashboard**: Type clinical queries to "Dr. Holtkamp".
-5.  **Consult Generator**: Select a specialty, enter de-identified patient data (Chief Complaint, Vitals, Labs, etc.), answer follow-up questions from the AI, and review/edit the generated consultation note.
+| Task | Primary | Fallback |
+| --- | --- | --- |
+| Dashboard chat and intake | Gemini 3.5 Flash-Lite | |
+| Consult drafts, Thinking Mode and journal synthesis | Gemini 4 Hydrogen | Gemini 3.8 Flash |
+| Radiology and ECG simulation | Gemini 3.8 Flash | Gemini 4 Hydrogen |
+| Speech | Gemini 3.8 Flash-Lite TTS | |
 
-## Setup
-Since this is a static site using CDN links, no build process is required. Simply host the files on a web server or open them locally.
-*Note: An active internet connection is required for Tailwind CSS, Icons, and the Gemini API.*
+Journal Club retrieves PubMed abstracts and links first. Military Journal Club also retrieves links from the official Joint Trauma System index. JTS index entries are further reading, since the report generator has no guideline full text from the index. The page retains retrieved sources if synthesis fails. Drafts and journal reports can be downloaded locally from the portal.
 
-### API Key Setup
-This repo now uses a single shared Gemini API key for all pages.
+## Protected cloud staging
 
-For local use:
-1. Copy `.env.example` to `.env`
-2. Set `KEY_ADTMC` to your Gemini API key
-3. Run `bash ./generate_config.sh`
+Build the allowlisted static assets using `node backend/build-assets.mjs`. The Worker uses a SQLite Durable Object to keep a shared model request budget and a Worker-level Cloudflare Access policy to authenticate requests. Initialize it without a Gemini secret or a public route, configure Cloudflare Access to allow only the staging testers, then add the `GEMINI_API_KEY` Worker secret and enable the protected route. Check both an authenticated and an unauthenticated request before using the cloud environment.
 
-For GitHub Pages:
-1. Add the repository secret `KEY_ADTMC`
-2. Push to `main`
-3. The deploy workflow will generate `js/config.js` during deployment
+The GitHub Pages workflow requires the approved Cloudflare portal origin as `MEDCON_PORTAL_ORIGIN`. Existing page paths forward to matching paths on the protected origin. Rotate the previous browser-published credentials after the approved cutover. Rotation should take place after confirming a replacement key and removing the old public assets.
 
-### Security Note
-Removing the committed browser-side keys is an improvement, but GitHub Pages is still a static frontend. Any Gemini API key injected into client-side JavaScript will still be visible to end users in the deployed site. For true secret protection, move Gemini API calls behind a server-side proxy or backend.
+The `vantage/` prototype has its own runtime and deployment instructions.

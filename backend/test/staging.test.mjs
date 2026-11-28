@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { readdir } from 'node:fs/promises';
+import { test } from 'node:test';
+import { handleApi, modelLimits } from '../api.mjs';
+import { reserveQuota } from '../quota.mjs';
+import { stagingServer } from '../stage.mjs';
+import { fixtureFetch } from './fixtures.mjs';
+
+const sample = {
+    task: 'consult', contents: [{ role: 'user', parts: [{ text: 'Fictional testing only' }] }]
+};
+const post = (path, body, headers = {}) => new Request('http://127.0.0.1:4178' + path, {
+    method: 'POST', body: JSON.stringify(body), headers: {
+        'Content-Type': 'application/json', ...headers
+    }
+});
+
+test('uses the approved server-side fallback when Hydrogen receives a quota error', async () => {
+    const attempted = [];
+    const response = await handleApi(post('/api/generate', { ...sample, tools: [{ google_search: {} }] }), {
+        apiKey: 'unit-test-key', takeQuota: async () => ({ allowed: true }),
+        fetcher: async (url, options) => {
+            attempted.push(new URL(url).pathname);
+            assert.equal(new URL(url).search, '');
+            assert.equal(options.headers['x-goog-api-key'], 'unit-test-key');
+            assert.equal(JSON.parse(options.body).tools, undefined);
+            return attempted.length === 1 ? new Response(null, { status: 429 }) : fixtureFetch(url, options);
+        }
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).model, 'gemini-3.8-flash');
+    assert.deepEqual(attempted, [
+        '/v1beta/models/gemini-4-hydrogen:generateContent', '/v1beta/models/gemini-3.8-flash:generateContent'
+    ]);
+});
+
+test('a local minute cap consumes no upstream call and returns Retry-After', async () => {
+    const response = await handleApi(post('/api/generate', sample), {
+        apiKey: 'unit-test-key', takeQuota: async () => ({ allowed: false, retryAfter: 12 }),
+        fetcher: () => assert.fail('Quota enforcement must occur before calling Google')
+    });
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get('Retry-After'), '12');
+});
+
+test('the daily rate limit resets at midnight Pacific and preserves the rolling minute', () => {
+    const now = Date.parse('2026-11-29T07:59:59Z');
+    const limits = modelLimits['gemini-4-hydrogen'];
+    const cap = { day: '2026-11-28', count: 20, starts: [now - 2000] };
+    assert.equal(reserveQuota(cap, limits, now).allowed, false);
+    const afterMidnight = reserveQuota(cap, limits, now + 2000);
+    assert.equal(afterMidnight.state.count, 1);
+    assert.deepEqual(afterMidnight.state.starts, [now - 2000, now + 2000]);
+});
+
+test('blocked origin and missing secret are explicit and make no upstream call', async () => {
+    const settings = { fetcher: () => assert.fail('Must not call the provider') };
+    const crossOrigin = await handleApi(post('/api/generate', sample, { Origin: 'https://example.test' }), settings);
+    assert.equal(crossOrigin.status, 403);
+    const missingKey = await handleApi(post('/api/generate', sample), settings);
+    assert.equal(missingKey.status, 503);
+    assert.match((await missingKey.json()).error, /credential/);
+});
+
+test('both journal source routes return canonical PubMed links and include JTS only for military', async () => {
+    for (const club of ['general', 'military']) {
+        const request = post('/api/journal/sources', { club, topic: 'heat acclimatization' });
+        const response = await handleApi(request, { fetcher: fixtureFetch });
+        assert.equal(response.status, 200);
+        const { records } = await response.json();
+        assert.equal(records[0].url, 'https://pubmed.ncbi.nlm.nih.gov/12345678/');
+        assert.equal(records[0].year, '2025');
+        assert.equal(records[0].abstract, 'This is a synthetic fixture for testing the portal.');
+        assert.equal(records.some(record => record.indexOnly), club === 'military');
+    }
+});
+
+test('staging serves all public page routes and excludes archives and credentials', async t => {
+    const server = stagingServer({ apiKey: 'unit-test-key', fetcher: fixtureFetch });
+    t.after(() => server.close());
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const pages = (await readdir(new URL('../../', import.meta.url)))
+        .filter(name => name.endsWith('.html') && name !== 'debug_key.html');
+    assert.equal(pages.length, 34);
+    for (const page of ['/', ...pages]) {
+        const response = await fetch(new URL(page, base), { method: 'HEAD' });
+        assert.equal(response.status, 200, page);
+        assert.match(response.headers.get('Content-Type'), /^text\/html/);
+    }
+    for (const path of ['/archive/Baseindex.html', '/backend/api.mjs', '/debug_key.html', '/js/config.js', '/.env']) {
+        assert.equal((await fetch(base + path, { method: 'HEAD' })).status, 404, path);
+    }
+});

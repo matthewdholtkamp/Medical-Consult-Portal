@@ -8,6 +8,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Marked.js for Markdown Parsing -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.0/dist/purify.min.js" integrity="sha384-DOUwTXbuiiQxlONuue5N42674XXDfjIJ/LTPtJMZ2ZV1Ir4NRQ3OnM/yM505YQAc" crossorigin="anonymous"></script>
     <script>
         tailwind.config = {
             darkMode: 'class',
@@ -156,6 +157,7 @@
 </head>
 
 <body class="bg-bloomberg-gray dark:bg-gemini-900 text-bloomberg-text dark:text-gray-200 h-screen overflow-hidden flex flex-col relative selection:bg-blue-500 selection:text-white transition-colors duration-300">
+    <p class="bg-amber-950 text-amber-100 text-center px-3 py-2 text-sm">Educational simulation only. Use fictional cases and synthetic files.</p>
 
     <div class="background-overlay"></div>
 
@@ -250,13 +252,10 @@
     </script>
 
     <script type="module">
-        import { API_KEYS } from './js/config.js?v=secure';
         import { COV_INSTRUCTIONS } from './js/prompts.js';
-        import { callGeminiText } from './js/api.js';
+        import { callGeminiText, synthesizeSpeech, renderMarkdown } from './js/api.js';
 
         // --- Configuration ---
-        let API_KEY = API_KEYS.PSYCHIATRY;
-        const TTS_MODEL_ID = "gemini-3.1-flash-tts-preview"; // Model for Audio Generation (Aoede)
         
         // --- State Machine ---
         const STATE = {
@@ -546,14 +545,7 @@
             });
 
             try {
-                const text = await callGeminiText(
-                    API_KEY,
-                    COV_INSTRUCTIONS,
-                    "",
-                    3,
-                    false,
-                    { chatHistory: conversationHistory }
-                );
+                const text = await callGeminiText(COV_INSTRUCTIONS, "", { chatHistory: conversationHistory });
                 
                 if (!text) {
                     throw new Error("No response text found.");
@@ -585,36 +577,8 @@
             }
             updateState(STATE.GENERATING_VOICE);
 
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${TTS_MODEL_ID}:generateContent?key=${API_KEY}`;
-            
-            const ttsPayload = {
-                contents: [{ parts: [{ text: textToSpeak }] }],
-                generationConfig: {
-                    responseModalities: ["AUDIO"],
-                    speechConfig: {
-                        voiceConfig: {
-                            prebuiltVoiceConfig: {
-                                voiceName: "Aoede"
-                            }
-                        }
-                    }
-                }
-            };
-
             try {
-                const response = await fetch(url, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(ttsPayload)
-                });
-
-                if (!response.ok) throw new Error("TTS Generation Failed");
-
-                const data = await response.json();
-                
-                // Extract audio data (Base64)
-                const audioData = data.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-                const mimeType = data.candidates?.[0]?.content?.parts?.[0]?.inlineData?.mimeType || "audio/pcm";
+                const { data: audioData, mimeType = "audio/pcm" } = await synthesizeSpeech(textToSpeak);
                 
                 if (!audioData) throw new Error("No audio returned");
 
@@ -730,7 +694,7 @@
                                     </div>
                                 </div>
                                 <div id="${contentId}" class="prose-content text-slate-700 dark:text-slate-300 text-sm leading-relaxed">
-                                    ${marked.parse(cleanedText)}
+                                    ${renderMarkdown(cleanedText)}
                                 </div>
                             </div>
                         </div>

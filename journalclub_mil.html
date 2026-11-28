@@ -18,6 +18,7 @@
     <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
     <!-- Marked.js for Markdown rendering -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.0/dist/purify.min.js" integrity="sha384-DOUwTXbuiiQxlONuue5N42674XXDfjIJ/LTPtJMZ2ZV1Ir4NRQ3OnM/yM505YQAc" crossorigin="anonymous"></script>
 
     <style>
         /* Custom Theme Overrides */
@@ -317,7 +318,7 @@
 <body class="min-h-screen flex flex-col items-center p-4 md:p-8">
 
     <!-- Toast Notification -->
-    <div id="toast">Notification Message</div>
+    <div id="toast" role="status" aria-live="polite"></div>
 
     <!-- Header -->
     <header class="w-full max-w-4xl text-center mb-10">
@@ -332,7 +333,7 @@
         
         <!-- Disclaimer -->
         <div class="bg-blue-900/30 border border-blue-800 rounded-lg p-4 mb-8 text-center text-xs text-blue-200">
-            <strong>Operational Use Only.</strong> Verify with current JTS Clinical Practice Guidelines (CPGs) and Theater Medical Directors.
+            <strong>Educational use only.</strong> Use public research topics and omit all patient or sensitive information. Verify with current JTS Clinical Practice Guidelines (CPGs) and Theater Medical Directors.
         </div>
 
         <!-- STEP 1: Initial Topic -->
@@ -340,7 +341,7 @@
             <form id="queryForm" class="space-y-4">
                 <div>
                     <label class="block text-lg font-semibold mb-2" for="initialQuestion">Operational Topic or Clinical Question</label>
-                    <input type="text" id="initialQuestion" 
+                    <input type="text" id="initialQuestion" maxlength="300"
                            class="w-full bg-slate-800 border border-slate-600 rounded-lg p-4 text-white focus:ring-2 focus:ring-orange-500 outline-none transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900"
                            placeholder="e.g., Fresh Whole Blood transfusion in Prolonged Field Care" required>
                 </div>
@@ -353,6 +354,9 @@
         </div>
 
         <!-- STEP 2: Refinement (Dynamic) -->
+        <p id="generationStatus" class="text-amber-200 text-sm mb-3" role="status"></p>
+        <section id="sourceFallback" class="glass-panel hidden rounded-xl p-5 mb-6"></section>
+
         <div id="step2" class="glass-panel rounded-xl p-6 shadow-2xl mb-6 hidden">
             <!-- UPDATED HEADER -->
             <h3 class="text-xl font-bold text-orange-400 mb-4 border-b border-gray-700 pb-2">Refining Operational Context</h3>
@@ -489,17 +493,8 @@
     <!-- Main Logic -->
     <script type="module">
         import { setupSharing } from './js/sharing.js';
-        import { API_KEYS } from './js/config.js?v=secure';
-        import { callGeminiText } from './js/api.js';
-
-        // API Configuration
-        const apiKey = API_KEYS.JOURNAL_CLUB;
-        // TODO(rotation): jsonBinKey below was committed in plain text. Rotate the
-        // JSONBin master key in the JSONBin dashboard, then move this value into
-        // js/config.js (injected via generate_config.sh from a new GitHub Secret).
-        const jsonBinKey = API_KEYS.JSONBIN;
-        // Gemini routing is centralized in js/api.js (primary: gemini-3.5-flash-lite,
-        // fallback: gemini-3.7-flash). Inline FAST_URL / GENERATE_URL removed.
+        import { callGeminiText, fetchJournalSources, synthesizeSpeech } from './js/api.js';
+        import { renderRefinementQuestions, makeReportPrompt, makeFollowUpPrompt, journalMarkdown, showJournalSources } from './js/journal.js';
 
         // DOM Elements
         const el = id => document.getElementById(id);
@@ -516,6 +511,10 @@
 
         let storedSummary = "";
         let storedContext = "";
+        let storedPlan = "";
+        let evidence = { records: [], unavailable: [] };
+        const status = el('generationStatus');
+        const sourceFallback = el('sourceFallback');
 
         // Toast Notification Function
         function showToast(message) {
@@ -547,62 +546,6 @@
                     bq.classList.add('quote-blue');
                 }
             });
-        }
-
-        // Improved Retry Logic with Error Parsing
-        async function fetchWithRetry(url, payload, maxRetries = 5) {
-            for (let i = 0; i < maxRetries; i++) {
-                try {
-                    const res = await fetch(url, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(payload)
-                    });
-
-                    // Handle Service Unavailable / Rate Limits by throwing to catch block
-                    if (res.status === 429 || res.status === 503) {
-                         throw new Error(`Transient Error: ${res.status}`);
-                    }
-
-                    if (!res.ok) {
-                        let errorMsg = res.statusText || `Error ${res.status}`;
-                        // Try to parse detailed JSON error from API safely
-                        try {
-                            const text = await res.text();
-                            // Attempt to parse JSON
-                            try {
-                                const errorBody = JSON.parse(text);
-                                if (errorBody.error && errorBody.error.message) {
-                                    errorMsg = `${res.status} - ${errorBody.error.message}`;
-                                } else {
-                                    errorMsg = `${res.status} - ${JSON.stringify(errorBody)}`;
-                                }
-                            } catch (jsonErr) {
-                                // If not JSON, use truncated text if short, or just status
-                                if (text.length < 500) {
-                                    errorMsg = `${res.status} - ${text}`;
-                                }
-                            }
-                        } catch (readError) {
-                            // Failed to read response body, keep default statusText
-                        }
-
-                        // Stop retrying on 4xx errors (Client Error) except 429 (Too Many Requests)
-                        const isFatal = res.status >= 400 && res.status < 500 && res.status !== 429;
-                        const err = new Error(errorMsg);
-                        if (isFatal) err.isFatal = true;
-                        throw err;
-                    }
-                    return await res.json();
-
-                } catch (e) {
-                    // Stop retrying if fatal (4xx) or max retries reached
-                    if (e.isFatal || i === maxRetries - 1) throw e;
-
-                    // Exponential backoff: 1s, 2s, 4s, 8s, 16s
-                    await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));
-                }
-            }
         }
 
         // --- Robust Cleaner for LaTeX Artifacts ---
@@ -671,34 +614,9 @@
             `;
 
             try {
-                // STEP 1: Question generation via centralized API
-                const { text } = await callGeminiText(
-                    apiKey,
-                    "",
-                    prompt,
-                    3,
-                    false,
-                    {
-                        safetySettings: [
-                            { category: "HARM_CATEGORY_HARASSMENT",        threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_HATE_SPEECH",       threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-                        ],
-                        returnRaw: true,
-                    }
-                );
-                const questions = text.split('\n').filter(line => line.trim().length > 5).slice(0, 5);
-
-                dynamicInputs.innerHTML = '';
-                questions.forEach((q, idx) => {
-                    dynamicInputs.innerHTML += `
-                        <div>
-                            <label class="block text-sm text-gray-400 mb-1" for="q${idx}">${q.replace(/^[Q\-*0-9: ]+/, '')}</label>
-                            <input type="text" id="q${idx}" name="q${idx}" class="w-full bg-slate-800 border border-slate-600 rounded p-3 text-white focus:border-orange-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900" placeholder="Enter details...">
-                        </div>
-                    `;
-                });
+                const response = await callGeminiText('', prompt);
+                const questions = response.split('\n').map(line => line.trim()).filter(line => line.length > 5).slice(0, 5);
+                renderRefinementQuestions(dynamicInputs, questions);
 
                 hideLoader();
                 el('step2').classList.remove('hidden');
@@ -712,138 +630,28 @@
         // STEP 2: Generate Journal Club Content
         refineForm.addEventListener('submit', async (e) => {
             e.preventDefault();
-            const topic = el('initialQuestion').value;
-            const details = Array.from(dynamicInputs.querySelectorAll('input')).map(i => `${i.previousElementSibling.innerText}: ${i.value}`).join('\n');
+            const topic = el('initialQuestion').value.trim();
+            const details = Array.from(dynamicInputs.querySelectorAll('input'))
+                .filter(input => input.value.trim())
+                .map(input => `${input.previousElementSibling.textContent} ${input.value}`).join('\n');
 
-            showLoader("Synthesizing Doctrine (Gemini 2.5 Flash)...");
+            status.textContent = '';
+            sourceFallback.classList.add('hidden');
+            showLoader('Retrieving published records…');
             el('step2').classList.add('hidden');
-
-            const mainPrompt = `
-                Role: Dr. Matthew Holtkamp (Senior Operational Medical Officer).
-                Task: Create an Operational Journal Club analysis for: "${topic}".
-                Target Audience: Theater Medical Commanders & JTS Leadership (High Authority).
-                Context: ${details}
-
-                STRATEGY: Chain of Verification (CoV) for Operational Medicine.
-                1. **Draft & Retrieve:** Internally identify JTS Clinical Practice Guidelines (CPGs) and TCCC Protocols.
-                2. **Negative Verification (Self-Correction):** Explicitly check if the referenced CPG has been superseded by a 2024/2025 update or if TCCC-MP guidelines have changed. Avoid outdated doctrine.
-                3. **Verify Relevance:** Ensure "Recent Evidence" is from JSOM or relevant trauma journals (2020-2025) and applies to the specific operational context (Role 1/PFC).
-                4. **Synthesize:** Construct the final report ensuring doctrine adherence.
-
-                MANDATORY STRUCTURE:
-                1. Identify EXACTLY 4 Key References:
-                   - **Key CPG/Doctrine 1 & 2:** Two relevant Joint Trauma System (JTS) CPGs or Doctrine publications.
-                   - **Recent Evidence 3 & 4:** Two recent articles from *Journal of Special Operations Medicine (JSOM)* or major Trauma Journals (Strictly 2020-2025).
-
-                2. Use Google Search to find real citations and DATES.
-
-                OUTPUT FORMAT (Use Markdown). You MUST use the separators |||SECTION_THOUGHTS|||, |||SECTION_SUMMARY|||, |||SECTION_PLAN|||, and |||SECTION_REFS||| exactly as written below.
-
-                |||SECTION_THOUGHTS|||
-                1. **Search Strategy:** [Queries used]
-                2. **Doctrine Verification:** [CPGs verified/superseded]
-                3. **Operational Relevance:** [Checked for Role 1/PFC applicability]
-
-                |||SECTION_SUMMARY|||
-                # Operational Journal Club Summary
-
-                ## Executive Summary
-                [DOCTRINE: TAG] [Provide a 2-sentence bottom-line answer to the operational question (BLUF).]
-
-                **INSTRUCTION FOR [DOCTRINE: TAG]:** Start the Executive Summary with exactly one of:
-                - \`[DOCTRINE: STANDARD]\` (Core CPG/TCCC Protocol)
-                - \`[DOCTRINE: EMERGING]\` (Promising evidence, not yet standard)
-                - \`[DOCTRINE: NOT RECOMMENDED]\` (Against current doctrine or dangerous)
-
-                ## Operational Evidence Matrix
-                | Source | Year | Evidence Level | Strength of Rec (SOR) | Key Recommendation/Finding | Operational Impact |
-                |---|---|---|---|---|---|
-                | **CPG:** [Name] | [YYYY] | [CPG] | [Strong/Weak/Expert] | [Recommendation] | [Role 1/PFC] |
-                | **CPG:** [Name] | [YYYY] | [CPG] | [Strong/Weak/Expert] | [Recommendation] | [Role 1/PFC] |
-                | **Recent:** [Name] | [YYYY] | [TAG] | [N/A] | [Result] | [Protocol Change] |
-                | **Recent:** [Name] | [YYYY] | [TAG] | [N/A] | [Result] | [Protocol Change] |
-
-                **INSTRUCTION FOR [TAG]:** You MUST use one of these exact tags for the Evidence Level column:
-                - \`[CPG]\` for JTS Guidelines (Blue).
-                - \`[RCT]\` for Randomized Controlled Trials (Green).
-                - \`[Obs]\` for Observational/Retrospective (Amber).
-                - \`[Review]\` for Reviews/White Papers (Gray).
-
-                **INSTRUCTION FOR [SOR]:** You MUST use one of these tags based on JTS/DoD strength of recommendation:
-                - \`[Strong]\` for directives/standards where benefits clearly outweigh risks.
-                - \`[Weak]\` for suggestions where evidence is less certain.
-                - \`[Expert]\` for consensus-based recommendations without high-level evidence.
-
-                ## Introduction
-                Brief tactical/clinical context.
-
-                ## Key CPG/Doctrine 1: [CPG Name/Number]
-                * **Publication Date:** [YYYY]
-                * **Key Recommendation:**
-                * **Operational Relevance:** [Role 1/PFC Application]
-                * **Link:** [Click to Search](https://www.google.com/search?q=JTS+CPG+[Topic])
-
-                ## Key CPG/Doctrine 2: [CPG Name/Number]
-                * **Publication Date:** [YYYY]
-                * **Key Recommendation:**
-                * **Operational Relevance:** [Role 1/PFC Application]
-                * **Link:** [Click to Search](https://www.google.com/search?q=JTS+CPG+[Topic])
-
-                ## Recent Evidence 1: [Article Title - JSOM/Trauma]
-                * **Year:** [YYYY]
-                * **Evidence Level:** [e.g. High (RCT), Moderate (Observational), Low (Case Series)]
-                * **Operational Impact:** [Change in TCCC/PFC Protocol]
-                * **Key Findings:**
-                * **Link:** [Click to Search](https://www.google.com/search?q=[Title]+[Year])
-
-                ## Recent Evidence 2: [Article Title - JSOM/Trauma]
-                * **Year:** [YYYY]
-                * **Evidence Level:** [e.g. High (RCT), Moderate (Observational), Low (Case Series)]
-                * **Operational Impact:** [Change in TCCC/PFC Protocol]
-                * **Key Findings:**
-                * **Link:** [Click to Search](https://www.google.com/search?q=[Title]+[Year])
-
-                ## Dr. Holtkamp's Operational Pearls
-                > 🚨 **TACTICAL ALERT:** [Critical Safety/Contraindication]
-
-                > ⚖️ **OPERATIONAL REALITY:** [Logistics/Resource constraint]
-
-                > 💡 **MEDIC TIP:** [Field expedient tip]
-
-                |||SECTION_PLAN|||
-
-                # Operational Plan
-                Based on the evidence above, provide a stepwise operational plan.
-                1. **Role 1 / PFC Considerations:**
-                2. **Evacuation & En-route Care:**
-                3. **Role 2/3 Escalation:**
-
-                |||SECTION_REFS|||
-
-                [Full APA Citations List]
-
-                CLEANLINESS INSTRUCTION: DO NOT use LaTeX syntax (like \\geq, \\text{}, or $...$). Use simple UTF-8 symbols (e.g., ≥, mg/kg) or plain text. Use separate paragraphs for clarity.
-            `;
+            evidence = { records: [], unavailable: [] };
 
             try {
-                // STEP 2: Grounded report via centralized API
-                const { text: rawText } = await callGeminiText(
-                    apiKey,
-                    "",
-                    mainPrompt,
-                    3,
-                    false,
-                    {
-                        safetySettings: [
-                            { category: "HARM_CATEGORY_HARASSMENT",        threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_HATE_SPEECH",       threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-                        ],
-                        tools: [{ google_search: {} }],
-                        returnRaw: true,
-                    }
-                );
+                evidence = await fetchJournalSources(topic, 'military');
+                if (!evidence.records.some(record => record.abstract)) {
+                    status.textContent = 'No matching abstracts were available to synthesize. Try a shorter topic.';
+                    showJournalSources(sourceFallback, evidence);
+                    el('step2').classList.remove('hidden');
+                    return;
+                }
+                showLoader('Synthesizing the retrieved evidence…');
+                const mainPrompt = makeReportPrompt(topic, details, evidence.records, true);
+                const rawText = await callGeminiText('', mainPrompt, { task: 'journal' });
 
                 // Hide thinking container
                 el('thinkingContainer').classList.add('hidden');
@@ -947,10 +755,9 @@
                 // APPLY CLEANER
                 const cleanSummary = stripLatex(storedSummary);
                 const cleanPlan = stripLatex(parsed.plan || "No plan section generated.");
-                const cleanRefs = stripLatex(parsed.refs || "No references section generated.");
 
                 // PARSE MARKDOWN
-                let htmlSummary = marked.parse(cleanSummary);
+                let htmlSummary = journalMarkdown(cleanSummary);
 
                 // ENHANCE BADGES (Post-Process HTML)
                 // Replaces [CPG] with <span class="badge badge-guide">JTS CPG</span> etc.
@@ -982,13 +789,15 @@
                 htmlSummary = applyBadges(htmlSummary);
 
                 el('summaryContent').innerHTML = htmlSummary;
-                el('planContent').innerHTML = marked.parse(cleanPlan);
-                el('refsContent').innerText = cleanRefs.trim();
+                el('planContent').innerHTML = journalMarkdown(cleanPlan);
+                storedPlan = cleanPlan;
+                showJournalSources(el('refsContent'), evidence);
+                el('refsContent').classList.add('hidden');
 
                 // Extract Executive Summary for Bottom Line Display
                 const execSummaryMatch = cleanSummary.match(/##\s*Executive Summary\s*\n([\s\S]*?)(?=\n##\s|$)/i);
                 if (execSummaryMatch && execSummaryMatch[1].trim()) {
-                    let execHtml = marked.parse(execSummaryMatch[1].trim());
+                    let execHtml = journalMarkdown(execSummaryMatch[1].trim());
                     execHtml = applyBadges(execHtml);
                     el('operationalBottomLineContent').innerHTML = execHtml;
                     el('operationalBottomLine').classList.remove('hidden');
@@ -997,7 +806,7 @@
                 }
 
                 // Typeset Math
-                MathJax.typesetPromise();
+                globalThis.MathJax?.typesetPromise?.().catch(() => {});
 
                 // Color Code Alerts
                 colorCodeBlockquotes();
@@ -1006,12 +815,10 @@
                 el('results').classList.remove('hidden');
 
             } catch (err) {
-                console.error(err);
-                const message = /429|quota|rate limit/i.test(err.message)
-                    ? "Rate limit hit while building the final grounded doctrine report. This step searches for citations and writes the full page. Wait a minute and try again."
-                    : "Error building the final doctrine report. " + err.message;
-                showToast(message);
+                status.textContent = err.message;
+                if (evidence.records.length) showJournalSources(sourceFallback, evidence);
                 el('step2').classList.remove('hidden');
+            } finally {
                 hideLoader();
             }
         });
@@ -1074,29 +881,13 @@
                     3. Discuss the 2 Recent Evidence items (The Update/Challenge).
                     4. The "Bottom Line" advice (Actionable, life-saving).
 
-                    Length: Detailed but efficient. Aim for roughly 4000 words.
+                    Length: Detailed but efficient. Aim for roughly 550 words.
 
                     TEXT TO ADAPT:
                     ${storedSummary.substring(0, 6000)}
                 `;
 
-                // STEP 3: Audio script generation via centralized API
-                const { text: scriptText } = await callGeminiText(
-                    apiKey,
-                    "",
-                    scriptPrompt,
-                    3,
-                    false,
-                    {
-                        safetySettings: [
-                            { category: "HARM_CATEGORY_HARASSMENT",        threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_HATE_SPEECH",       threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-                        ],
-                        returnRaw: true,
-                    }
-                );
+                const scriptText = await callGeminiText('', scriptPrompt, { maxOutputTokens: 1100 });
                 let script = scriptText;
 
                 // Stop script interval
@@ -1114,80 +905,7 @@
                 // Step 2: TTS - Robust Implementation
                 progressText.innerText = "Step 2: Synthesizing Audio (Est. wait: ~5-7 mins)...";
 
-                // Use specific TTS model and endpoint as requested
-                const TTS_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-tts-preview:generateContent?key=${apiKey}`;
-
-                const ttsPrompt = `
-Style: You are a senior medical officer delivering a briefing. Use a professional, steady pace with clear pronunciation of medical terminology. Sound authoritative yet accessible.
-
-TEXT TO SPEAK:
-${script}
-                `;
-
-                const ttsPayload = {
-                    contents: [{ parts: [{ text: ttsPrompt }] }],
-                    generationConfig: {
-                        responseModalities: ["AUDIO"],
-                        speechConfig: {
-                            voiceConfig: {
-                                prebuiltVoiceConfig: {
-                                    voiceName: "Aoede"
-                                }
-                            }
-                        }
-                    }
-                };
-
-                // Custom Fetch with Backoff for 503 and explicit 429 handling
-                let res;
-                let attempt = 0;
-                const delays = [500, 1000, 2000]; // 3 retries (0.5s, 1s, 2s)
-
-                while (true) {
-                    try {
-                        res = await fetch(TTS_ENDPOINT, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify(ttsPayload)
-                        });
-
-                        if (res.status === 503 && attempt < delays.length) {
-                             await new Promise(r => setTimeout(r, delays[attempt]));
-                             attempt++;
-                             continue;
-                        }
-
-                        break; // Exit loop if not 503 or retries exhausted
-
-                    } catch (netErr) {
-                         // Network error (offline?), distinct from HTTP error
-                         throw new Error("Network error during TTS fetch: " + netErr.message);
-                    }
-                }
-
-                // Handle HTTP Errors
-                if (!res.ok) {
-                     if (res.status === 429) {
-                         // Specific UI for Rate Limit
-                         progressContainer.classList.add('hidden');
-                         el('audioContainer').innerHTML += `<div class="p-4 bg-red-900/50 border border-red-700 text-red-200 rounded mt-2" role="alert" aria-live="assertive">Rate limit hit (free tier is 3 RPM). Wait ~60s or enable billing.</div>`;
-                         throw new Error("TTS Rate Limit Exceeded (429).");
-                     }
-
-                     const txt = await res.text().catch(()=> "");
-                     throw new Error(`TTS HTTP ${res.status} ${res.statusText} :: ${txt}`);
-                }
-
-                const ttsRes = await res.json();
-
-                // Find Audio Part
-                const cand = ttsRes?.candidates?.[0];
-                const part = cand?.content?.parts?.find(p => p?.inlineData?.data);
-                if (!part) throw new Error("No AUDIO inlineData returned (no audio part in response).");
-
-                const b64  = part.inlineData.data;
-                const mime = part.inlineData.mimeType || "audio/pcm";
-                console.log("TTS mime:", mime);
+                const { data: b64, mimeType: mime = 'audio/pcm' } = await synthesizeSpeech(script);
 
                 // Decode Safe Base64
                 const bytes = b64ToBytes(b64);
@@ -1249,35 +967,12 @@ ${script}
             container.innerHTML = '<span class="animate-pulse">Dr. Holtkamp is thinking...</span>';
             container.classList.remove('hidden');
 
-            const prompt = `
-                Context: ${storedContext}
-                User Question: "${q}"
-                Role: Dr. Holtkamp (Operational Medical Expert).
-                Task: Answer the question comparing the CPGs and trials mentioned above if relevant. Be concise and tactical.
-            `;
-
+            const prompt = makeFollowUpPrompt(q, storedContext, evidence.records);
             try {
-                // Follow-up Q&A via centralized API
-                const { text: rawFollowUp } = await callGeminiText(
-                    apiKey,
-                    "",
-                    prompt,
-                    3,
-                    false,
-                    {
-                        safetySettings: [
-                            { category: "HARM_CATEGORY_HARASSMENT",        threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_HATE_SPEECH",       threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                            { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-                        ],
-                        tools: [{ google_search: {} }],
-                        returnRaw: true,
-                    }
-                );
-                container.innerHTML = marked.parse(stripLatex(rawFollowUp)); // Apply cleaner here too
+                const answer = await callGeminiText('', prompt, { task: 'journal', maxOutputTokens: 3000 });
+                container.innerHTML = journalMarkdown(stripLatex(answer));
             } catch (err) {
-                container.innerText = "Error getting response.";
+                container.textContent = err.message;
             }
         });
 
@@ -1320,85 +1015,19 @@ ${script}
             showToast("Plan copied!");
         };
 
-        // --- Sharing Logic ---
-        function getDynamicInputValues() {
-            const inputs = [];
-            if(dynamicInputs.innerHTML.trim() !== "") {
-                const labels = dynamicInputs.querySelectorAll('label');
-                const textInputs = dynamicInputs.querySelectorAll('input');
-                labels.forEach((label, i) => {
-                     inputs.push({
-                         label: label.innerText,
-                         value: textInputs[i] ? textInputs[i].value : ""
-                     });
-                });
-            }
-            return inputs;
-        }
-
-        function restoreDynamicInputs(savedInputs) {
-            dynamicInputs.innerHTML = '';
-            if(savedInputs && savedInputs.length) {
-                savedInputs.forEach((item, idx) => {
-                    dynamicInputs.innerHTML += `
-                        <div>
-                            <label class="block text-sm text-gray-400 mb-1" for="q${idx}">${item.label}</label>
-                            <input type="text" id="q${idx}" name="q${idx}" value="${item.value}" class="w-full bg-slate-800 border border-slate-600 rounded p-3 text-white focus:border-orange-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900" placeholder="Enter details...">
-                        </div>
-                    `;
-                });
-            }
-        }
-
-        try {
-            setupSharing({
-                apiKey: jsonBinKey,
-                getState: () => {
-                    return {
-                        initialQuestion: el('initialQuestion').value,
-                        dynamicInputs: getDynamicInputValues(),
-                        summaryContent: storedSummary,
-                        planContent: el('planContent').innerHTML,
-                        refsContent: el('refsContent').innerText,
-                        context: storedContext,
-                        currentStep: !el('results').classList.contains('hidden') ? 3
-                                   : !el('step2').classList.contains('hidden') ? 2 : 1
-                    };
-                },
-                restoreState: (state) => {
-                    el('initialQuestion').value = state.initialQuestion || "";
-
-                    if (state.dynamicInputs) {
-                        restoreDynamicInputs(state.dynamicInputs);
-                    }
-
-                    if (state.summaryContent) {
-                        storedSummary = state.summaryContent;
-                        storedContext = state.context || "";
-                        el('summaryContent').innerHTML = marked.parse(stripLatex(state.summaryContent));
-                        el('planContent').innerHTML = state.planContent || "";
-                        el('refsContent').innerText = state.refsContent || "";
-
-                        if(window.MathJax) MathJax.typesetPromise();
-                    }
-
-                    el('step1').classList.add('hidden');
-                    el('step2').classList.add('hidden');
-                    el('results').classList.add('hidden');
-
-                    if (state.currentStep === 3) {
-                        el('results').classList.remove('hidden');
-                    } else if (state.currentStep === 2) {
-                        el('step2').classList.remove('hidden');
-                    } else {
-                        el('step1').classList.remove('hidden');
-                    }
+        setupSharing({
+            journal: true,
+            getState: () => {
+                if (!storedSummary) {
+                    showToast('Generate a report first.');
+                    return null;
                 }
-            });
-        } catch (e) {
-            console.warn("Sharing disabled due to error:", e);
-        }
-
+                const sources = evidence.records
+                    .map(record => `- [${record.id}] ${record.title} — ${record.url}`)
+                    .join('\n');
+                return [storedSummary, storedPlan, '## Retrieved sources', sources].join('\n\n');
+            }
+        });
     </script>
 </body>
 </html>
