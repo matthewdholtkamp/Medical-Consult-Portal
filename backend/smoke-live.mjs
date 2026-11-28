@@ -21,9 +21,9 @@ async function post(path, body) {
     return data;
 }
 
-function generate(task, text, { format = 'text', maxOutputTokens = 3000 } = {}) {
+function generate(task, text, { format = 'text' } = {}) {
     return post('/api/generate', {
-        task, format, maxOutputTokens, contents: [{ role: 'user', parts: [{ text }] }]
+        task, format, contents: [{ role: 'user', parts: [{ text }] }]
     });
 }
 
