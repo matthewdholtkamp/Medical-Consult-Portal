@@ -16,7 +16,7 @@ export const modelLimits = {
 // Shorter first attempts leave room for a different model within the browser deadline.
 const attemptsByTask = {
     quick: [[flashLite, 12_000], [flashLite, 18_000]],
-    consult: [[hydrogen, 28_000], [flash, 22_000], [flash36, 22_000]],
+    consult: [[hydrogen, 30_000], [flash, 21_000], [flashLite, 22_000]],
     journal: [[flash36, 23_000], [flash, 21_000], [flashLite, 29_000]],
     vision: [[flash, 45_000], [hydrogen, 45_000]],
     speech: [[speech, 110_000]]

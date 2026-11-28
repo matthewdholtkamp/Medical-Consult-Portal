@@ -36,6 +36,23 @@ test('uses the approved server-side fallback when Hydrogen receives a quota erro
     ]);
 });
 
+test('consult generation keeps an available fallback after a deadline and a provider 503', async () => {
+    const attempted = [];
+    const response = await handleApi(post('/api/generate', sample), {
+        apiKey: 'unit-test-key',
+        takeQuota: () => ({ allowed: true }),
+        fetcher: (url, options) => {
+            attempted.push(new URL(url).pathname.split('/').at(-1).split(':')[0]);
+            if (attempted.length === 1) throw new DOMException('test deadline', 'TimeoutError');
+            if (attempted.length === 2) return new Response(null, { status: 503 });
+            return fixtureFetch(url, options);
+        }
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).model, 'gemini-3.5-flash-lite');
+    assert.deepEqual(attempted, ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+});
+
 test('journal generation uses a third model after a timeout and a gateway rejection', async () => {
     const attempted = [];
     const response = await handleApi(post('/api/generate', { ...sample, task: 'journal' }), {

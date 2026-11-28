@@ -16,7 +16,7 @@ Open `http://127.0.0.1:4178/`. `MEDCON_PORT` overrides the port. The tests use s
 | Task | Primary | Fallback |
 | --- | --- | --- |
 | Dashboard chat and intake | Gemini 3.5 Flash-Lite | |
-| Consult drafts and Thinking Mode | Gemini 4 Hydrogen | Gemini 3.8 Flash, Gemini 3.6 Flash |
+| Consult drafts and Thinking Mode | Gemini 4 Hydrogen | Gemini 3.8 Flash, Gemini 3.5 Flash-Lite |
 | Journal synthesis | Gemini 3.6 Flash | Gemini 3.8 Flash, Gemini 3.5 Flash-Lite |
 | Radiology and ECG simulation | Gemini 3.8 Flash | Gemini 4 Hydrogen |
 | Speech | Gemini 3.8 Flash-Lite TTS | |
