@@ -1,4 +1,4 @@
-name: Deploy to GitHub Pages
+name: Verify and deploy MedCon
 
 on:
   push:
@@ -15,8 +15,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  verify:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test backend/test/staging.test.mjs
+      - run: node backend/build-assets.mjs
+      - name: Report Pages readiness
+        if: vars.MEDCON_PORTAL_ORIGIN == ''
+        run: printf '%s\n' 'GitHub Pages is waiting for an authenticated portal origin.' >> "$GITHUB_STEP_SUMMARY"
+
+  smoke:
+    name: Live Gemini and literature smoke tests
+    needs: verify
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test the portal against the configured Gemini project
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.KEY_ADTMC }}
+        run: node backend/smoke-live.mjs
+
+  deploy:
+    needs: smoke
+    if: github.ref == 'refs/heads/main' && vars.MEDCON_PORTAL_ORIGIN != ''
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

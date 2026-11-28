@@ -26,6 +26,6 @@ Journal Club retrieves PubMed abstracts and links first. Military Journal Club a
 
 Build the allowlisted static assets using `node backend/build-assets.mjs`. The Worker uses a SQLite Durable Object to keep a shared model request budget and a Worker-level Cloudflare Access policy to authenticate requests. Initialize it without a Gemini secret or a public route, configure Cloudflare Access to allow only the staging testers, then add the `GEMINI_API_KEY` Worker secret and enable the protected route. Check both an authenticated and an unauthenticated request before using the cloud environment.
 
-The GitHub Pages workflow requires the approved Cloudflare portal origin as `MEDCON_PORTAL_ORIGIN`. Existing page paths forward to matching paths on the protected origin. Rotate the previous browser-published credentials after the approved cutover. Rotation should take place after confirming a replacement key and removing the old public assets.
+A push to main runs the route tests and a small live smoke test with the configured Actions Gemini secret. The GitHub Pages deployment also requires the approved Cloudflare portal origin as `MEDCON_PORTAL_ORIGIN`. Existing page paths forward to matching paths on the protected origin. Rotate the previous browser-published credentials after the approved cutover. Rotation should take place after confirming a replacement key and removing the old public assets.
 
 The `vantage/` prototype has its own runtime and deployment instructions.
