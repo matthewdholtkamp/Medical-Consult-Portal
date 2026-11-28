@@ -6,6 +6,7 @@ import { handleApi, modelLimits } from '../api.mjs';
 import { reserveQuota } from '../quota.mjs';
 import { stagingServer } from '../stage.mjs';
 import { fixtureFetch } from './fixtures.mjs';
+import { makeReportPrompt } from '../../js/journal.js';
 
 const sample = {
     task: 'consult', contents: [{ role: 'user', parts: [{ text: 'Fictional testing only' }] }]
@@ -33,6 +34,71 @@ test('uses the approved server-side fallback when Hydrogen receives a quota erro
     assert.deepEqual(attempted, [
         '/v1beta/models/gemini-4-hydrogen:generateContent', '/v1beta/models/gemini-3.8-flash:generateContent'
     ]);
+});
+
+test('journal generation uses a third model after a timeout and a gateway rejection', async () => {
+    const attempted = [];
+    const response = await handleApi(post('/api/generate', { ...sample, task: 'journal' }), {
+        apiKey: 'unit-test-key',
+        takeQuota: () => ({ allowed: true }),
+        fetcher: (url, options) => {
+            attempted.push(new URL(url).pathname.split('/').at(-1).split(':')[0]);
+            assert.ok(options.signal instanceof AbortSignal);
+            if (attempted.length === 1) throw new DOMException('test deadline', 'TimeoutError');
+            if (attempted.length === 2) return new Response(null, { status: 503 });
+            return fixtureFetch(url, options);
+        }
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).model, 'gemini-3.5-flash-lite');
+    assert.deepEqual(attempted, ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+});
+
+test('quick generation retries a gateway error once and keeps its configured model', async () => {
+    let calls = 0;
+    const response = await handleApi(post('/api/generate', { ...sample, task: 'quick' }), {
+        apiKey: 'unit-test-key',
+        takeQuota: () => ({ allowed: true }),
+        fetcher: (url, options) => {
+            assert.match(url, /gemini-3\.5-flash-lite:generateContent$/);
+            return ++calls === 1 ? new Response(null, { status: 502 }) : fixtureFetch(url, options);
+        }
+    });
+    assert.equal(response.status, 200);
+    assert.equal(calls, 2);
+});
+
+test('an output-limit error falls back, while a credential rejection stops immediately', async () => {
+    let calls = 0;
+    const run = fetcher => handleApi(post('/api/generate', { ...sample, task: 'journal' }), {
+        apiKey: 'unit-test-key', takeQuota: () => ({ allowed: true }), fetcher
+    });
+    const recovered = await run((url, options) => ++calls === 1
+        ? Response.json({ candidates: [{ finishReason: 'MAX_TOKENS' }] })
+        : fixtureFetch(url, options));
+    assert.equal(recovered.status, 200);
+    assert.equal((await recovered.json()).model, 'gemini-3.8-flash');
+
+    calls = 0;
+    const rejected = await run(() => {
+        calls++;
+        return new Response(null, { status: 403 });
+    });
+    assert.equal(rejected.status, 502);
+    assert.match((await rejected.json()).error, /credential/);
+    assert.equal(calls, 1);
+});
+
+test('military reports send five whole abstracts and retain official JTS index entries', () => {
+    const abstracts = Array.from({ length: 10 }, (_, index) => ({
+        id: `PMID:${100 + index}`, title: `Record ${index}`, abstract: `Full abstract ${index}`
+    }));
+    const records = [...abstracts, { id: 'JTS:1', title: 'Heat Injury', indexOnly: true }];
+    const prompt = makeReportPrompt('heat acclimatization', '', records, true);
+    assert.match(prompt, /"id":"PMID:104".*"abstract":"Full abstract 4"/);
+    assert.doesNotMatch(prompt, /"id":"PMID:105"/);
+    assert.match(prompt, /"id":"JTS:1"/);
+    assert.equal(records.length, 11);
 });
 
 test('a local minute cap consumes no upstream call and returns Retry-After', async () => {

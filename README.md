@@ -16,11 +16,12 @@ Open `http://127.0.0.1:4178/`. `MEDCON_PORT` overrides the port. The tests use s
 | Task | Primary | Fallback |
 | --- | --- | --- |
 | Dashboard chat and intake | Gemini 3.5 Flash-Lite | |
-| Consult drafts, Thinking Mode and journal synthesis | Gemini 4 Hydrogen | Gemini 3.8 Flash |
+| Consult drafts and Thinking Mode | Gemini 4 Hydrogen | Gemini 3.8 Flash, Gemini 3.6 Flash |
+| Journal synthesis | Gemini 3.6 Flash | Gemini 3.8 Flash, Gemini 3.5 Flash-Lite |
 | Radiology and ECG simulation | Gemini 3.8 Flash | Gemini 4 Hydrogen |
 | Speech | Gemini 3.8 Flash-Lite TTS | |
 
-Journal Club retrieves PubMed abstracts and links first. Military Journal Club also retrieves links from the official Joint Trauma System index. JTS index entries are further reading, since the report generator has no guideline full text from the index. The page retains retrieved sources if synthesis fails. Drafts and journal reports can be downloaded locally from the portal.
+Journal Club retrieves PubMed abstracts and links first. The report uses the first five abstracts in retrieval order and displays the full retrieved source list. Military Journal Club also retrieves links from the official Joint Trauma System index. JTS index entries are further reading, since the report generator has no guideline full text from the index. The page retains retrieved sources if synthesis fails. Drafts and journal reports can be downloaded locally from the portal.
 
 ## Protected cloud staging
 

@@ -10,12 +10,30 @@ if (!apiKey) {
 
 const takeQuota = memoryQuota();
 
+async function observeFetch(input, options) {
+    const url = new URL(input);
+    if (url.hostname !== 'generativelanguage.googleapis.com') return fetch(input, options);
+
+    const model = url.pathname.split('/').at(-1).split(':')[0];
+    const start = performance.now();
+    const elapsed = () => Math.round(performance.now() - start);
+    try {
+        const response = await fetch(input, options);
+        console.log(`Gemini ${model}: HTTP ${response.status} in ${elapsed()} ms.`);
+        return response;
+    } catch (error) {
+        const outcome = options.signal?.aborted || error.name === 'TimeoutError' ? 'timed out' : 'network error';
+        console.log(`Gemini ${model}: ${outcome} at ${elapsed()} ms.`);
+        throw error;
+    }
+}
+
 async function post(path, body) {
     const response = await handleApi(new Request(`http://127.0.0.1${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
-    }), { apiKey, takeQuota });
+    }), { apiKey, takeQuota, fetcher: observeFetch });
     const data = await response.json();
     assert.ok(response.ok, `${path} returned HTTP ${response.status}. ${data.error}`);
     return data;
@@ -50,7 +68,7 @@ async function journal(club, topic) {
         assert.ok(records.some(record => record.indexOnly), 'No official JTS link was retrieved.');
     }
     const prompt = makeReportPrompt(topic, 'Use an educational scope.', records, club === 'military');
-    const report = await generate('journal', prompt + '\nLimit the report for this smoke test to 450 words.');
+    const report = await generate('journal', prompt);
     assert.match(report.text, /\|\|\|SECTION_SUMMARY\|\|\|/);
     assert.match(report.text, /\|\|\|SECTION_REFS\|\|\|/);
     assert.ok(abstracts.some(record => report.text.includes(record.id)), 'The report did not cite a retrieved PubMed identifier.');
@@ -65,6 +83,7 @@ const tests = [
 ];
 for (const [name, run] of tests) {
     try {
+        console.log(`Testing ${name}.`);
         await run();
     } catch (error) {
         // Avoid printing response bodies or prompts, including in failed assertions.

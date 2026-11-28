@@ -21,7 +21,9 @@ export function renderRefinementQuestions(container, questions) {
 }
 
 function evidenceText(records) {
-    return JSON.stringify(records.map(({ id, title, year, abstract, indexOnly }) => ({
+    const abstracts = records.filter(record => record.abstract && !record.indexOnly).slice(0, 5);
+    const officialLinks = records.filter(record => record.indexOnly);
+    return JSON.stringify([...abstracts, ...officialLinks].map(({ id, title, year, abstract, indexOnly }) => ({
         id, title, year, ...(indexOnly ? { note: 'Official index entry only. No guideline text was retrieved.' } : { abstract })
     })));
 }
@@ -38,7 +40,8 @@ or [JTS:1] using only identifiers present in the supplied records. A JTS index e
 further reading. It is not evidence of a guideline's recommendations, which you have not read.
 Do not invent trials, guideline details, study dates, statistics, or URLs. Explain when the search
 did not retrieve sufficient evidence. Include only directly relevant records and distinguish limitations
-of abstracts and applicability. Avoid patient-specific advice. Use ordinary Markdown and no LaTeX.
+of abstracts and applicability. Keep the report to about 500 words. Avoid patient-specific advice.
+Use ordinary Markdown and no LaTeX.
 
 Start each section with the marker exactly as written.
 

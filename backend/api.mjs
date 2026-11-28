@@ -3,22 +3,26 @@ import { findJournalSources } from './sources.mjs';
 const flashLite = 'gemini-3.5-flash-lite';
 const hydrogen = 'gemini-4-hydrogen';
 const flash = 'gemini-3.8-flash';
+const flash36 = 'gemini-3.6-flash';
 const speech = 'gemini-3.8-flash-lite-tts';
 
 export const modelLimits = {
     [flashLite]: { minute: 15, day: 500 },
     [hydrogen]: { minute: 5, day: 20 },
     [flash]: { minute: 5, day: 20 },
+    [flash36]: { minute: 5, day: 20 },
     [speech]: { minute: 3, day: 10 }
 };
-const modelsByTask = {
-    quick: [flashLite],
-    consult: [hydrogen, flash],
-    journal: [hydrogen, flash],
-    vision: [flash, hydrogen],
-    speech: [speech]
+// Shorter first attempts leave room for a different model within the browser deadline.
+const attemptsByTask = {
+    quick: [[flashLite, 12_000], [flashLite, 18_000]],
+    consult: [[hydrogen, 28_000], [flash, 22_000], [flash36, 22_000]],
+    journal: [[flash36, 23_000], [flash, 21_000], [flashLite, 29_000]],
+    vision: [[flash, 45_000], [hydrogen, 45_000]],
+    speech: [[speech, 110_000]]
 };
-const fallbackStatuses = new Set([404, 429, 500, 502, 503, 504]);
+const transientStatuses = new Set([408, 500, 502, 503, 504]);
+const fallbackStatuses = new Set([...transientStatuses, 404, 429]);
 const jsonHeaders = {
     'Cache-Control': 'no-store',
     'Content-Type': 'application/json; charset=utf-8',
@@ -94,7 +98,7 @@ function validateContents(contents, task) {
 
 function buildGeminiBody(data) {
     const { task, contents, systemPrompt, format, maxOutputTokens } = data;
-    if (!Object.hasOwn(modelsByTask, task) || !validateContents(contents, task) ||
+    if (!Object.hasOwn(attemptsByTask, task) || !validateContents(contents, task) ||
         (systemPrompt !== undefined && (typeof systemPrompt !== 'string' || systemPrompt.length > 40_000)) ||
         (format !== undefined && !['text', 'json'].includes(format))) return null;
 
@@ -132,6 +136,7 @@ function gatewayError(status, retryAfter) {
     }
     if ([401, 403].includes(status)) return reject(502, 'Gemini rejected the server credential or project permissions.');
     if (status === 504) return reject(504, 'Gemini timed out. Please try again.');
+    if (status === 422) return reject(422, 'Gemini reached the output limit. Try a shorter request.');
     return reject(502, 'Gemini could not complete this request. Please try again.');
 }
 
@@ -142,16 +147,24 @@ async function generate(data, apiKey, takeQuota, fetcher) {
 
     let failure = 503;
     let retryAfter;
+    let previousModel;
     const deadline = Date.now() + (data.task === 'speech' ? 115_000 : 75_000);
-    for (const model of modelsByTask[data.task]) {
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) break;
+    for (const [model, timeout] of attemptsByTask[data.task]) {
+        if (model === previousModel) {
+            if (!transientStatuses.has(failure)) break;
+            await new Promise(resolve => setTimeout(resolve, 500 + Math.random() * 300));
+        }
+        previousModel = model;
+        if (Date.now() >= deadline) break;
         const allowance = await takeQuota(model, modelLimits[model]);
         if (!allowance.allowed) {
             failure = 429;
             retryAfter = allowance.retryAfter ? String(allowance.retryAfter) : undefined;
             continue;
         }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const signal = AbortSignal.timeout(Math.min(remaining, timeout));
 
         try {
             const upstream = await fetcher(
@@ -160,33 +173,37 @@ async function generate(data, apiKey, takeQuota, fetcher) {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                     body: JSON.stringify(payload),
-                    signal: AbortSignal.timeout(Math.min(remaining, data.task === 'speech' ? 110_000 : 45_000))
+                    signal
                 }
             );
             if (!upstream.ok) {
                 failure = upstream.status;
                 const retry = upstream.headers.get('Retry-After');
                 retryAfter = /^\d{1,6}$/.test(retry ?? '') ? retry : undefined;
+                await upstream.body?.cancel().catch(() => {});
                 if (!fallbackStatuses.has(failure)) break;
                 continue;
             }
 
             const result = await upstream.json();
-            const parts = result.candidates?.[0]?.content?.parts;
+            const candidate = result.candidates?.[0];
+            const parts = candidate?.content?.parts;
             if (data.task === 'speech') {
                 const audio = parts?.find(part => part.inlineData?.data)?.inlineData;
                 if (audio) return json({ audio, model });
             } else {
+                if (candidate?.finishReason === 'MAX_TOKENS') {
+                    failure = 422;
+                    continue;
+                }
                 const text = parts?.filter(part => !part.thought && typeof part.text === 'string')
                     .map(part => part.text).join('').trim();
-                if (text && result.candidates[0].finishReason !== 'MAX_TOKENS') return json({ text, model });
-                if (result.candidates?.[0]?.finishReason === 'MAX_TOKENS') {
-                    return reject(422, 'Gemini reached the output limit. Try a shorter request.');
-                }
+                if (text) return json({ text, model });
             }
             return reject(422, 'Gemini returned no usable output. Try rephrasing your request.');
         } catch (error) {
-            failure = error.name === 'TimeoutError' ? 504 : 502;
+            failure = signal.aborted || error.name === 'TimeoutError' ? 504 : 502;
+            retryAfter = undefined;
         }
     }
     return gatewayError(failure, retryAfter);
