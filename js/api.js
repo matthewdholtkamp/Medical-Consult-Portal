@@ -37,6 +37,11 @@ export async function callGeminiText(systemPrompt, userQuery, options = {}) {
     return response.text;
 }
 
+export async function callJournalReport(prompt) {
+    const response = await generate('', prompt, { task: 'journal' }, 'journal-report');
+    return response.text;
+}
+
 export async function callGeminiApi(systemPrompt, userQuery, options = {}) {
     const { text } = await generate(systemPrompt, userQuery, options, 'json');
     try {

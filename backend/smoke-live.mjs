@@ -68,7 +68,7 @@ async function journal(club, topic) {
         assert.ok(records.some(record => record.indexOnly), 'No official JTS link was retrieved.');
     }
     const prompt = makeReportPrompt(topic, 'Use an educational scope.', records, club === 'military');
-    const report = await generate('journal', prompt);
+    const report = await generate('journal', prompt, { format: 'journal-report' });
     assert.match(report.text, /\|\|\|SECTION_SUMMARY\|\|\|/);
     assert.match(report.text, /\|\|\|SECTION_REFS\|\|\|/);
     assert.ok(abstracts.some(record => report.text.includes(record.id)), 'The report did not cite a retrieved PubMed identifier.');

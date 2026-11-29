@@ -350,6 +350,9 @@
                     <span>Initialize Refinement</span>
                     <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10.293 3.293a1 1 0 011.414 0l6 6a1 1 0 010 1.414l-6 6a1 1 0 01-1.414-1.414L14.586 11H3a1 1 0 110-2h11.586l-4.293-4.293a1 1 0 010-1.414z" clip-rule="evenodd" /></svg>
                 </button>
+                <button type="submit" id="btnSourcesOnly" class="w-full rounded-lg border border-slate-500 px-4 py-3 font-semibold text-white hover:bg-slate-700">
+                    Find Sources Only
+                </button>
             </form>
         </div>
 
@@ -493,7 +496,7 @@
     <!-- Main Logic -->
     <script type="module">
         import { setupSharing } from './js/sharing.js';
-        import { callGeminiText, fetchJournalSources, synthesizeSpeech } from './js/api.js';
+        import { callGeminiText, callJournalReport, fetchJournalSources, synthesizeSpeech } from './js/api.js';
         import { renderRefinementQuestions, makeReportPrompt, makeFollowUpPrompt, journalMarkdown, showJournalSources } from './js/journal.js';
 
         // DOM Elements
@@ -597,10 +600,26 @@
         // STEP 1: Handle Initial Query (Get Refinement Questions)
         queryForm.addEventListener('submit', async (e) => {
             e.preventDefault();
-            const topic = el('initialQuestion').value;
-
-            showLoader("Consulting JTS Guidelines (Flash Lite)...");
+            const topic = el('initialQuestion').value.trim();
+            if (!topic) return;
+            status.textContent = '';
+            sourceFallback.classList.add('hidden');
             el('step1').classList.add('hidden');
+
+            if (e.submitter?.id === 'btnSourcesOnly') {
+                showLoader('Retrieving published records…');
+                try {
+                    const sources = await fetchJournalSources(topic, 'military');
+                    showJournalSources(sourceFallback, sources);
+                } catch {
+                    status.textContent = 'The literature service could not be reached. Your topic is still available to retry.';
+                } finally {
+                    hideLoader();
+                    el('step1').classList.remove('hidden');
+                }
+                return;
+            }
+            showLoader('Preparing refinement questions…');
 
             const prompt = `
                 Topic: "${topic}"
@@ -618,12 +637,16 @@
                 const questions = response.split('\n').map(line => line.trim()).filter(line => line.length > 5).slice(0, 5);
                 renderRefinementQuestions(dynamicInputs, questions);
 
+            } catch {
+                renderRefinementQuestions(dynamicInputs, [
+                    'What care setting or level of resources should the review assume?',
+                    'Which population, intervention, or outcome matters most?',
+                    'What constraints or evidence gaps should the discussion address?'
+                ]);
+                status.textContent = 'Gemini could not suggest questions. You can still refine the topic or search for sources.';
+            } finally {
                 hideLoader();
                 el('step2').classList.remove('hidden');
-            } catch (err) {
-                showToast("Error generating questions. Please try again. " + err.message);
-                el('step1').classList.remove('hidden');
-                hideLoader();
             }
         });
 
@@ -651,7 +674,7 @@
                 }
                 showLoader('Synthesizing the retrieved evidence…');
                 const mainPrompt = makeReportPrompt(topic, details, evidence.records, true);
-                const rawText = await callGeminiText('', mainPrompt, { task: 'journal' });
+                const rawText = await callJournalReport(mainPrompt);
 
                 // Hide thinking container
                 el('thinkingContainer').classList.add('hidden');
@@ -815,8 +838,10 @@
                 el('results').classList.remove('hidden');
 
             } catch (err) {
-                status.textContent = err.message;
-                if (evidence.records.length) showJournalSources(sourceFallback, evidence);
+                status.textContent = evidence.records.length
+                    ? 'The report could not be generated. Review the retrieved sources below or retry with the same scope.'
+                    : err.message;
+                if (evidence.records.length || evidence.unavailable.length) showJournalSources(sourceFallback, evidence);
                 el('step2').classList.remove('hidden');
             } finally {
                 hideLoader();
@@ -969,7 +994,7 @@
 
             const prompt = makeFollowUpPrompt(q, storedContext, evidence.records);
             try {
-                const answer = await callGeminiText('', prompt, { task: 'journal', maxOutputTokens: 3000 });
+                const answer = await callGeminiText('', prompt, { maxOutputTokens: 3000 });
                 container.innerHTML = journalMarkdown(stripLatex(answer));
             } catch (err) {
                 container.textContent = err.message;

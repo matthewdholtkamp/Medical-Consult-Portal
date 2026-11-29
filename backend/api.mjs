@@ -3,21 +3,20 @@ import { findJournalSources } from './sources.mjs';
 const flashLite = 'gemini-3.5-flash-lite';
 const hydrogen = 'gemini-4-hydrogen';
 const flash = 'gemini-3.8-flash';
-const flash36 = 'gemini-3.6-flash';
 const speech = 'gemini-3.8-flash-lite-tts';
 
 export const modelLimits = {
     [flashLite]: { minute: 15, day: 500 },
-    [hydrogen]: { minute: 5, day: 20 },
+    [hydrogen]: { minute: 4, day: 15 },
     [flash]: { minute: 5, day: 20 },
-    [flash36]: { minute: 5, day: 20 },
     [speech]: { minute: 3, day: 10 }
 };
-// Shorter first attempts leave room for a different model within the browser deadline.
+// Leave capacity in the shared ADTMC project and avoid waiting through two strong models.
+const draftAttempts = [[hydrogen, 16_000], [flashLite, 20_000]];
 const attemptsByTask = {
     quick: [[flashLite, 12_000], [flashLite, 18_000]],
-    consult: [[hydrogen, 30_000], [flash, 21_000], [flashLite, 22_000]],
-    journal: [[flash36, 23_000], [flash, 21_000], [flashLite, 29_000]],
+    consult: draftAttempts,
+    journal: draftAttempts,
     vision: [[flash, 45_000], [hydrogen, 45_000]],
     speech: [[speech, 110_000]]
 };
@@ -100,7 +99,8 @@ function buildGeminiBody(data) {
     const { task, contents, systemPrompt, format, maxOutputTokens } = data;
     if (!Object.hasOwn(attemptsByTask, task) || !validateContents(contents, task) ||
         (systemPrompt !== undefined && (typeof systemPrompt !== 'string' || systemPrompt.length > 40_000)) ||
-        (format !== undefined && !['text', 'json'].includes(format))) return null;
+        (format !== undefined && !['text', 'json'].includes(format) &&
+            !(task === 'journal' && format === 'journal-report'))) return null;
 
     if (task === 'speech') {
         if (contents.length !== 1 || contents[0].parts.length !== 1 ||
@@ -136,8 +136,22 @@ function gatewayError(status, retryAfter) {
     }
     if ([401, 403].includes(status)) return reject(502, 'Gemini rejected the server credential or project permissions.');
     if (status === 504) return reject(504, 'Gemini timed out. Please try again.');
-    if (status === 422) return reject(422, 'Gemini reached the output limit. Try a shorter request.');
+    if (status === 422) return reject(422, 'Gemini returned an incomplete result. Try again.');
     return reject(502, 'Gemini could not complete this request. Please try again.');
+}
+
+function hasDraftFormat(text, { task, format }) {
+    if (format === 'journal-report') {
+        return ['SUMMARY', 'PLAN', 'REFS'].every(section => text.includes(`|||SECTION_${section}|||`));
+    }
+    if (task !== 'consult' || format !== 'json') return true;
+    try {
+        const draft = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+        return draft !== null && typeof draft === 'object' && !Array.isArray(draft) &&
+            Object.keys(draft).length > 0;
+    } catch {
+        return false;
+    }
 }
 
 async function generate(data, apiKey, takeQuota, fetcher) {
@@ -198,7 +212,17 @@ async function generate(data, apiKey, takeQuota, fetcher) {
                 }
                 const text = parts?.filter(part => !part.thought && typeof part.text === 'string')
                     .map(part => part.text).join('').trim();
-                if (text) return json({ text, model });
+                if (text) {
+                    if (hasDraftFormat(text, data)) return json({ text, model });
+                    failure = 422;
+                    continue;
+                }
+                if ((data.task === 'consult' || data.task === 'journal') &&
+                    !result.promptFeedback?.blockReason &&
+                    (!candidate?.finishReason || candidate.finishReason === 'STOP')) {
+                    failure = 422;
+                    continue;
+                }
             }
             return reject(422, 'Gemini returned no usable output. Try rephrasing your request.');
         } catch (error) {

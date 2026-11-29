@@ -30,13 +30,13 @@ test('uses the approved server-side fallback when Hydrogen receives a quota erro
         }
     });
     assert.equal(response.status, 200);
-    assert.equal((await response.json()).model, 'gemini-3.8-flash');
+    assert.equal((await response.json()).model, 'gemini-3.5-flash-lite');
     assert.deepEqual(attempted, [
-        '/v1beta/models/gemini-4-hydrogen:generateContent', '/v1beta/models/gemini-3.8-flash:generateContent'
+        '/v1beta/models/gemini-4-hydrogen:generateContent', '/v1beta/models/gemini-3.5-flash-lite:generateContent'
     ]);
 });
 
-test('consult generation keeps an available fallback after a deadline and a provider 503', async () => {
+test('consult generation moves straight to Flash-Lite after the stronger model times out', async () => {
     const attempted = [];
     const response = await handleApi(post('/api/generate', sample), {
         apiKey: 'unit-test-key',
@@ -44,16 +44,15 @@ test('consult generation keeps an available fallback after a deadline and a prov
         fetcher: (url, options) => {
             attempted.push(new URL(url).pathname.split('/').at(-1).split(':')[0]);
             if (attempted.length === 1) throw new DOMException('test deadline', 'TimeoutError');
-            if (attempted.length === 2) return new Response(null, { status: 503 });
             return fixtureFetch(url, options);
         }
     });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).model, 'gemini-3.5-flash-lite');
-    assert.deepEqual(attempted, ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    assert.deepEqual(attempted, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
 });
 
-test('journal generation uses a third model after a timeout and a gateway rejection', async () => {
+test('journal generation stops after one stronger attempt and one unavailable fallback', async () => {
     const attempted = [];
     const response = await handleApi(post('/api/generate', { ...sample, task: 'journal' }), {
         apiKey: 'unit-test-key',
@@ -62,13 +61,32 @@ test('journal generation uses a third model after a timeout and a gateway reject
             attempted.push(new URL(url).pathname.split('/').at(-1).split(':')[0]);
             assert.ok(options.signal instanceof AbortSignal);
             if (attempted.length === 1) throw new DOMException('test deadline', 'TimeoutError');
-            if (attempted.length === 2) return new Response(null, { status: 503 });
-            return fixtureFetch(url, options);
+            return new Response(null, { status: 503 });
         }
     });
-    assert.equal(response.status, 200);
-    assert.equal((await response.json()).model, 'gemini-3.5-flash-lite');
-    assert.deepEqual(attempted, ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    assert.equal(response.status, 502);
+    assert.deepEqual(attempted, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+});
+
+test('structured drafts fall back on malformed, empty, or incomplete replies', async () => {
+    const report = '|||SECTION_SUMMARY|||Summary\n|||SECTION_PLAN|||Plan\n|||SECTION_REFS|||[PMID:12345678]';
+    for (const [task, format, first, recovered] of [
+        ['consult', 'json', 'Invalid JSON', '{"summary":"A fictional consult draft"}'],
+        ['journal', 'journal-report', '|||SECTION_SUMMARY|||Only a summary', report],
+        ['journal', 'journal-report', '', report]
+    ]) {
+        const calls = [];
+        const response = await handleApi(post('/api/generate', { ...sample, task, format }), {
+            apiKey: 'unit-test-key', takeQuota: () => ({ allowed: true }),
+            fetcher: url => {
+                calls.push(new URL(url).pathname.split('/').at(-1).split(':')[0]);
+                const text = calls.length === 1 ? first : recovered;
+                return Response.json({ candidates: [{ content: { parts: [{ text }] } }] });
+            }
+        });
+        assert.deepEqual(calls, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+        assert.deepEqual(await response.json(), { text: recovered, model: 'gemini-3.5-flash-lite' });
+    }
 });
 
 test('quick generation retries a gateway error once and keeps its configured model', async () => {
@@ -94,7 +112,7 @@ test('an output-limit error falls back, while a credential rejection stops immed
         ? Response.json({ candidates: [{ finishReason: 'MAX_TOKENS' }] })
         : fixtureFetch(url, options));
     assert.equal(recovered.status, 200);
-    assert.equal((await recovered.json()).model, 'gemini-3.8-flash');
+    assert.equal((await recovered.json()).model, 'gemini-3.5-flash-lite');
 
     calls = 0;
     const rejected = await run(() => {
@@ -130,7 +148,7 @@ test('a local minute cap consumes no upstream call and returns Retry-After', asy
 test('the daily rate limit resets at midnight Pacific and preserves the rolling minute', () => {
     const now = Date.parse('2026-11-29T07:59:59Z');
     const limits = modelLimits['gemini-4-hydrogen'];
-    const cap = { day: '2026-11-28', count: 20, starts: [now - 2000] };
+    const cap = { day: '2026-11-28', count: limits.day, starts: [now - 2000] };
     assert.equal(reserveQuota(cap, limits, now).allowed, false);
     const afterMidnight = reserveQuota(cap, limits, now + 2000);
     assert.equal(afterMidnight.state.count, 1);
