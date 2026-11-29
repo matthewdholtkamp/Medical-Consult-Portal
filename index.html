@@ -339,17 +339,17 @@
 <!-- =================================================================== -->
 <!-- MAIN CONTENT AREA -->
 <!-- =================================================================== -->
-<main class="flex-1 flex flex-col relative h-full bg-gemini-900">
+<main class="flex min-w-0 flex-1 flex-col relative h-full bg-gemini-900">
     
     <!-- Top Bar (Header) -->
-    <header class="h-16 flex-shrink-0 flex items-center justify-between px-6 border-b border-white/5 bg-gemini-900/95 backdrop-blur-sm z-30">
+    <header class="h-16 flex-shrink-0 flex items-center justify-between gap-2 px-3 sm:px-6 border-b border-white/5 bg-gemini-900/95 backdrop-blur-sm z-30">
         <!-- Left: Page Title -->
-        <div class="flex items-center gap-4">
+        <div class="flex min-w-0 items-center gap-2 sm:gap-4">
             <!-- Added onclick to toggle Sidebar -->
-            <button onclick="toggleSidebar()" class="md:hidden text-slate-400 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded p-1" aria-label="Open sidebar">
+            <button onclick="toggleSidebar()" class="md:hidden shrink-0 text-slate-400 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded p-1" aria-label="Open sidebar">
                 <span class="material-symbols-outlined" aria-hidden="true">menu</span>
             </button>
-            <h1 id="page-title" class="text-xl font-bold text-slate-100">
+            <h1 id="page-title" tabindex="-1" class="truncate text-lg sm:text-xl font-bold text-slate-100">
                 Dashboard
             </h1>
         </div>
@@ -373,13 +373,13 @@
             </div>
             
             <!-- External Link Button -->
-            <div id="frame-controls" class="hidden flex items-center gap-2">
-                <button onclick="switchView('dashboard')" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-700 text-slate-300 hover:bg-slate-600 hover:text-white transition-colors text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+            <div id="frame-controls" class="hidden flex shrink-0 items-center gap-2 whitespace-nowrap">
+                <button onclick="switchView('dashboard')" aria-label="Close View" class="flex min-h-9 min-w-9 items-center justify-center gap-2 rounded-lg bg-slate-700 px-2 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:px-3">
                     <span class="material-symbols-outlined text-[14px]" aria-hidden="true">close</span>
-                    <span>Close View</span>
+                    <span class="hidden sm:inline">Close View</span>
                 </button>
-                <a id="external-link-btn" href="#" target="_blank" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-blue-600/10 text-blue-400 hover:bg-blue-600 hover:text-white transition-colors text-xs font-medium border border-blue-600/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900">
-                    <span>Open in New Tab</span>
+                <a id="external-link-btn" href="#" target="_blank" aria-label="Open in New Tab" class="flex min-h-9 min-w-9 items-center justify-center gap-2 rounded-lg border border-blue-600/20 bg-blue-600/10 px-2 py-1.5 text-xs font-medium text-blue-400 hover:bg-blue-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 sm:px-3">
+                    <span class="hidden sm:inline">Open in New Tab</span>
                     <span class="material-symbols-outlined text-[14px]" aria-hidden="true">open_in_new</span>
                 </a>
             </div>
@@ -391,53 +391,48 @@
 
         <!-- VIEW 1: DASHBOARD -->
         <div id="view-dashboard" class="absolute inset-0 flex flex-col transition-opacity duration-300">
-            <div class="flex-1 overflow-y-auto custom-scroll p-6 pb-32">
-                <div class="max-w-6xl mx-auto w-full animate-fade-in space-y-8">
+            <div class="flex-1 overflow-y-auto custom-scroll p-4 sm:p-6 pb-32">
+                <div class="max-w-6xl mx-auto w-full animate-fade-in space-y-6 sm:space-y-8">
                     
                     <!-- 1. Hero / Chat Section -->
-                    <div class="relative rounded-3xl overflow-hidden p-8 border border-white/5 shadow-2xl">
+                    <div class="relative rounded-3xl overflow-hidden p-4 sm:p-8 border border-white/5 shadow-2xl">
                          <!-- Background Gradient -->
                         <div class="absolute inset-0 bg-gradient-to-br from-blue-900/40 via-gemini-800 to-gemini-900 z-0"></div>
                         <div class="absolute top-0 right-0 w-96 h-96 bg-blue-500/10 rounded-full blur-3xl -mr-20 -mt-20 pointer-events-none"></div>
 
                         <div class="relative z-10">
-                            <h2 class="text-3xl font-bold text-white mb-2">What's on your mind, Doc? </h2>
-                            <p class="text-slate-400 mb-8 max-w-2xl">
-                                
-                            </p>
+                            <h2 class="text-2xl sm:text-3xl font-bold text-white mb-4">What's on your mind, Doc?</h2>
 
                             <!-- CONVERSATION HISTORY -->
-                            <div id="conversationHistory" class="space-y-6 mb-6">
-                                <!-- Dynamic Q&A injected here -->
-                            </div>
+                            <div id="conversationHistory" class="space-y-6 mb-6 empty:mb-0"></div>
 
                             <!-- Chat Input -->
                             <div class="bg-gemini-800/80 backdrop-blur-md border border-slate-600/50 rounded-2xl shadow-lg flex flex-col relative focus-within:ring-2 focus-within:ring-blue-500/30 transition-all max-w-3xl">
                                 <textarea 
                                     id="chatInput"
                                     aria-label="Clinical query"
-                                    placeholder="Clinical query (e.g., 'Latest STEMI guidelines')..." 
-                                    class="w-full bg-transparent text-slate-200 placeholder-slate-500 p-4 pl-5 min-h-[60px] max-h-48 resize-none focus:outline-none rounded-2xl focus-visible:outline-none"
+                                    placeholder="Ask a clinical question"
+                                    class="w-full bg-transparent text-slate-200 placeholder-slate-400 p-3 sm:p-4 sm:pl-5 min-h-[60px] max-h-48 resize-none focus:outline-none rounded-2xl focus-visible:outline-none"
                                     rows="1"
                                     onkeydown="if(event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if(this.value.trim()) askDrHoltkamp(); }"
                                     oninput="this.style.height = ''; this.style.height = this.scrollHeight + 'px'; document.getElementById('askBtn').disabled = !this.value.trim();"></textarea>
                                 
-                                <div class="flex items-center justify-between px-3 pb-3 relative">
+                                <div class="flex flex-wrap items-center justify-between gap-2 px-2 sm:px-3 pb-3 relative">
                                     <!-- New Question Button (Hidden by default) -->
                                     <button id="newQuestionBtn" onclick="resetConsult()" class="hidden flex items-center gap-1.5 px-3 py-1.5 bg-slate-700/50 hover:bg-slate-600 text-slate-300 hover:text-white text-xs font-medium rounded-lg border border-slate-600 transition-all focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none">
                                         <span class="material-symbols-outlined text-[14px]" aria-hidden="true">refresh</span>
                                         New Question
                                     </button>
                                     
-                                    <div class="flex items-center gap-4 ml-auto">
+                                    <div class="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:gap-4 ml-auto">
 
                                         <!-- Mic Button -->
-                                        <button id="micBtn" class="p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-700 transition-all flex items-center justify-center border border-slate-600/50 hover:border-slate-500 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none" aria-label="Voice Input" title="Voice Input">
+                                        <button id="micBtn" class="p-1.5 sm:p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-700 transition-all flex items-center justify-center border border-slate-600/50 hover:border-slate-500 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none" aria-label="Voice Input" title="Voice Input">
                                             <span class="material-symbols-outlined text-[20px]" aria-hidden="true">mic</span>
                                         </button>
 
                                         <!-- Thinking Mode Toggle -->
-                                        <label for="deepThinkToggle" class="toggle-switch-container flex items-center gap-2 cursor-pointer group">
+                                        <label for="deepThinkToggle" class="toggle-switch-container flex items-center gap-1 sm:gap-2 cursor-pointer group">
                                             <div class="relative">
                                                 <input type="checkbox" id="deepThinkToggle" class="sr-only peer" aria-label="Toggle Thinking Mode">
                                                 <div class="w-9 h-5 bg-slate-700 peer-focus-visible:outline-none peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500/30 rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-gray-600 peer-checked:bg-blue-600"></div>
@@ -445,7 +440,7 @@
                                             <span class="text-xs font-medium text-slate-400 group-hover:text-slate-200 transition-colors">Thinking Mode</span>
                                         </label>
 
-                                        <button id="askBtn" onclick="askDrHoltkamp()" disabled class="px-4 py-1.5 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-500 transition-all shadow-lg shadow-blue-900/20 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none">
+                                        <button id="askBtn" onclick="askDrHoltkamp()" disabled class="px-3 sm:px-4 py-1.5 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-500 transition-all shadow-lg shadow-blue-900/20 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none">
                                             Ask Dr. H
                                         </button>
                                     </div>
@@ -457,50 +452,36 @@
                         </div>
                     </div>
 
-                    <!-- 2. Fast Links -->
-                    <div>
-                        <h3 class="text-lg font-bold text-slate-300 mb-4 px-1">Fast Links</h3>
-                        <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
-                            <!-- Card 1: ADTMC -->
-                            <div onclick="openFrame('ADTMC.html', 'ADTMC')" role="button" tabindex="0" onkeydown="if(event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openFrame('ADTMC.html', 'ADTMC'); }" class="block group cursor-pointer focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 focus-visible:outline-none rounded-xl">
-                                <div class="bg-gemini-800 hover:bg-slate-800 border border-slate-700/50 rounded-xl p-5 h-full transition-all hover:shadow-lg hover:shadow-green-500/10 hover:-translate-y-1">
-                                    <div class="w-10 h-10 rounded-lg bg-green-500/10 flex items-center justify-center mb-4 group-hover:bg-green-500/20 transition-colors">
-                                        <span class="material-symbols-outlined text-green-400" aria-hidden="true">medical_services</span>
-                                    </div>
-                                    <h4 class="text-base font-bold text-slate-100 mb-1">ADTMC</h4>
-                                    <p class="text-sm text-slate-500 leading-relaxed">
-                                        Medic sick call services.
-                                    </p>
-                                </div>
-                            </div>
-
-                            <!-- Card 2: ADTMC+ -->
-                            <div onclick="openFrame('ADTMCplus.html', 'ADTMC+')" role="button" tabindex="0" onkeydown="if(event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openFrame('ADTMCplus.html', 'ADTMC+'); }" class="block group cursor-pointer focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 focus-visible:outline-none rounded-xl">
-                                <div class="bg-gemini-800 hover:bg-slate-800 border border-slate-700/50 rounded-xl p-5 h-full transition-all hover:shadow-lg hover:shadow-indigo-500/10 hover:-translate-y-1">
-                                    <div class="w-10 h-10 rounded-lg bg-indigo-500/10 flex items-center justify-center mb-4 group-hover:bg-indigo-500/20 transition-colors">
-                                        <span class="material-symbols-outlined text-indigo-400" aria-hidden="true">medical_services</span>
-                                    </div>
-                                    <h4 class="text-base font-bold text-slate-100 mb-1">ADTMC+</h4>
-                                    <p class="text-sm text-slate-500 leading-relaxed">
-                                        Sick call services for providers. Generate notes fast.
-                                    </p>
-                                </div>
-                            </div>
-
-                            <!-- Card 3: General Journal Club -->
-                            <div onclick="openFrame('journalclub.html', 'General Journal Club')" role="button" tabindex="0" onkeydown="if(event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openFrame('journalclub.html', 'General Journal Club'); }" class="block group cursor-pointer focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 focus-visible:outline-none rounded-xl">
-                                <div class="bg-gemini-800 hover:bg-slate-800 border border-slate-700/50 rounded-xl p-5 h-full transition-all hover:shadow-lg hover:shadow-red-500/10 hover:-translate-y-1">
-                                    <div class="w-10 h-10 rounded-lg bg-red-500/10 flex items-center justify-center mb-4 group-hover:bg-red-500/20 transition-colors">
-                                        <span class="material-symbols-outlined text-red-400" aria-hidden="true">menu_book</span>
-                                    </div>
-                                    <h4 class="text-base font-bold text-slate-100 mb-1">General Journal Club</h4>
-                                    <p class="text-sm text-slate-500 leading-relaxed">
-                                        Evidence summaries and audio breakdowns.
-                                    </p>
-                                </div>
-                            </div>
+                    <section aria-labelledby="shortcut-title">
+                        <h2 id="shortcut-title" class="mb-3 text-lg font-bold text-slate-200">Shortcuts</h2>
+                        <div class="grid grid-cols-1 gap-3 lg:grid-cols-3">
+                            <button type="button" onclick="switchView('consults')" class="flex items-start gap-3 rounded-xl border border-slate-700 bg-gemini-800 p-3 sm:p-4 text-left hover:border-blue-400 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">
+                                <span class="material-symbols-outlined shrink-0 text-blue-300" aria-hidden="true">clinical_notes</span>
+                                <span class="min-w-0">
+                                    <span class="block font-semibold text-slate-100">Start a consult</span>
+                                    <span class="mt-1 hidden text-sm text-slate-300 sm:block">Browse specialties and draft a note.</span>
+                                </span>
+                            </button>
+                            <button type="button" onclick="openFrame('journalclub.html', 'General Journal Club')" class="flex items-start gap-3 rounded-xl border border-slate-700 bg-gemini-800 p-3 sm:p-4 text-left hover:border-blue-400 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">
+                                <span class="material-symbols-outlined shrink-0 text-blue-300" aria-hidden="true">menu_book</span>
+                                <span class="min-w-0">
+                                    <span class="block font-semibold text-slate-100">General Journal Club</span>
+                                    <span class="mt-1 hidden text-sm text-slate-300 sm:block">Summarize published clinical evidence.</span>
+                                </span>
+                            </button>
+                            <button type="button" onclick="openFrame('journalclub_mil.html', 'Military Journal Club')" class="flex items-start gap-3 rounded-xl border border-slate-700 bg-gemini-800 p-3 sm:p-4 text-left hover:border-blue-400 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">
+                                <span class="material-symbols-outlined shrink-0 text-blue-300" aria-hidden="true">military_tech</span>
+                                <span class="min-w-0">
+                                    <span class="block font-semibold text-slate-100">Military Journal Club</span>
+                                    <span class="mt-1 hidden text-sm text-slate-300 sm:block">Review operational medicine and JTS sources.</span>
+                                </span>
+                            </button>
                         </div>
-                    </div>
+                        <div class="mt-2 flex flex-wrap gap-x-4">
+                            <button type="button" onclick="openFrame('ADTMC.html', 'ADTMC')" class="rounded py-2 text-sm font-medium text-blue-300 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">Open ADTMC</button>
+                            <button type="button" onclick="openFrame('ADTMCplus.html', 'ADTMC+')" class="rounded py-2 text-sm font-medium text-blue-300 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">Open ADTMC+</button>
+                        </div>
+                    </section>
 
                 </div>
             </div>
