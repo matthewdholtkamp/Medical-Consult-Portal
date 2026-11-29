@@ -5,7 +5,9 @@ const pubMed = `<PubmedArticleSet><PubmedArticle><MedlineCitation>
     <ArticleTitle>Educational browser-test record</ArticleTitle>
     <Abstract><AbstractText Label="RESULTS">This is a synthetic fixture for testing the portal.</AbstractText></Abstract>
     </Article></MedlineCitation></PubmedArticle></PubmedArticleSet>`;
-const jts = '<a href="/assets/docs/cpgs/Heat_Fixture.pdf">Heat acclimatization fixture</a>';
+const jts = `<a href="/assets/docs/cpgs/Heat_Fixture.pdf">Heat acclimatization fixture</a>
+    <a href="/assets/docs/cpgs/K9_Heat_Fixture.pdf">Heat acclimatization fixture</a>
+    <b>HOSTED GUIDELINES</b><ul><li><a href="/assets/docs/cpgs/Hosted_Heat.pdf">Heat acclimatization hosted guideline</a></li></ul>`;
 
 export function fixtureFetch(input, options) {
     const url = new URL(input);

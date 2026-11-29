@@ -21,7 +21,7 @@ Open `http://127.0.0.1:4178/`. `MEDCON_PORT` overrides the port. The tests use s
 | Radiology and ECG simulation | Gemini 3.8 Flash | Gemini 4 Hydrogen |
 | Speech | Gemini 3.8 Flash-Lite TTS | |
 
-Journal Club retrieves PubMed abstracts and links first. The report uses the first five abstracts in retrieval order and displays the full retrieved source list. Military Journal Club also retrieves links from the official Joint Trauma System index. JTS index entries are further reading, since the report generator has no guideline full text from the index. The page retains retrieved sources if synthesis fails. Drafts and journal reports can be downloaded locally from the portal.
+Journal Club displays the full retrieved source list and uses up to five PubMed-indexed abstracts for article appraisal and discussion. Military Journal Club also reads text from up to two topic-matched PDFs from the official Joint Trauma System index. The browser ranks the extracted pages by topic and scope and sends up to four excerpts per document with their physical PDF page numbers. The portal links only verified page citations to the official PDF. Index-only links remain available if a document has no readable text. The page retains retrieved sources if synthesis fails. Drafts and journal reports can be downloaded locally from the portal.
 
 ## Protected cloud staging
 

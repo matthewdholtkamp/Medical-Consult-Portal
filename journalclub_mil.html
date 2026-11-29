@@ -477,7 +477,8 @@
     <script type="module">
         import { setupSharing } from './js/sharing.js';
         import { callGeminiText, callJournalReport, fetchJournalSources, synthesizeSpeech } from './js/api.js';
-        import { setupJournalProgress, renderRefinementQuestions, makeReportPrompt, makeFollowUpPrompt, journalMarkdown, showJournalSources } from './js/journal.js';
+        import { setupJournalProgress, renderRefinementQuestions, makeReportPrompt, makeFollowUpPrompt, journalMarkdown, journalExportCitations, showJournalSources } from './js/journal.js';
+        import { readJtsGuidelines } from './js/jts.js';
 
         // DOM Elements
         const el = id => document.getElementById(id);
@@ -645,10 +646,17 @@
 
             try {
                 evidence = await fetchJournalSources(topic, 'military');
-                if (!evidence.records.some(record => record.abstract)) {
+                if (evidence.records.some(record => record.guidelinePdf)) {
+                    progress.start('Reading the matched JTS guideline PDFs…');
+                    evidence.records = await readJtsGuidelines(evidence.records, topic, details);
+                    if (!evidence.records.some(record => record.pages?.length)) {
+                        evidence.unavailable.push('JTS guideline text');
+                    }
+                }
+                if (!evidence.records.some(record => record.abstract || record.pages?.length)) {
                     progress.reportFailed(evidence.unavailable.includes('PubMed')
-                        ? 'PubMed is temporarily unavailable. You can retry with the same topic and scope.'
-                        : 'No matching abstracts were found. You can edit the topic or retry with the same scope.', evidence);
+                        ? 'PubMed is temporarily unavailable and no JTS guideline pages could be read. You can retry with the same topic and scope.'
+                        : 'No matching abstracts or readable JTS guideline pages were found. You can edit the topic or retry with the same scope.', evidence);
                     return;
                 }
                 progress.start('Writing the report from the retrieved evidence…');
@@ -759,7 +767,7 @@
                 const cleanPlan = stripLatex(parsed.plan || "No plan section generated.");
 
                 // PARSE MARKDOWN
-                let htmlSummary = journalMarkdown(cleanSummary);
+                let htmlSummary = journalMarkdown(cleanSummary, evidence.records);
 
                 // ENHANCE BADGES (Post-Process HTML)
                 // Replaces [CPG] with <span class="badge badge-guide">JTS CPG</span> etc.
@@ -791,7 +799,7 @@
                 htmlSummary = applyBadges(htmlSummary);
 
                 el('summaryContent').innerHTML = htmlSummary;
-                el('planContent').innerHTML = journalMarkdown(cleanPlan);
+                el('planContent').innerHTML = journalMarkdown(cleanPlan, evidence.records);
                 storedPlan = cleanPlan;
                 showJournalSources(el('refsContent'), evidence);
                 el('refsContent').classList.add('hidden');
@@ -799,7 +807,7 @@
                 // Extract Executive Summary for Bottom Line Display
                 const execSummaryMatch = cleanSummary.match(/##\s*Executive Summary\s*\n([\s\S]*?)(?=\n##\s|$)/i);
                 if (execSummaryMatch && execSummaryMatch[1].trim()) {
-                    let execHtml = journalMarkdown(execSummaryMatch[1].trim());
+                    let execHtml = journalMarkdown(execSummaryMatch[1].trim(), evidence.records);
                     execHtml = applyBadges(execHtml);
                     el('operationalBottomLineContent').innerHTML = execHtml;
                     el('operationalBottomLine').classList.remove('hidden');
@@ -973,18 +981,18 @@
             const prompt = makeFollowUpPrompt(q, storedContext, evidence.records);
             try {
                 const answer = await callGeminiText('', prompt, { maxOutputTokens: 3000 });
-                container.innerHTML = journalMarkdown(stripLatex(answer));
+                container.innerHTML = journalMarkdown(stripLatex(answer), evidence.records);
             } catch (err) {
                 container.textContent = err.message;
             }
         });
 
         el('btnCopy').onclick = () => {
-            navigator.clipboard.writeText(storedSummary);
+            navigator.clipboard.writeText(journalExportCitations(storedSummary, evidence.records));
             showToast("Summary copied!");
         };
         el('btnPlan').onclick = () => {
-            navigator.clipboard.writeText(el('planContent').innerText);
+            navigator.clipboard.writeText(journalExportCitations(storedPlan, evidence.records));
             showToast("Plan copied!");
         };
 
@@ -998,7 +1006,12 @@
                 const sources = evidence.records
                     .map(record => `- [${record.id}] ${record.title} — ${record.url}`)
                     .join('\n');
-                return [storedSummary, storedPlan, '## Retrieved sources', sources].join('\n\n');
+                return [
+                    journalExportCitations(storedSummary, evidence.records),
+                    journalExportCitations(storedPlan, evidence.records),
+                    '## Retrieved sources',
+                    sources
+                ].join('\n\n');
             }
         });
     </script>

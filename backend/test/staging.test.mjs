@@ -6,7 +6,7 @@ import { handleApi, modelLimits } from '../api.mjs';
 import { reserveQuota } from '../quota.mjs';
 import { stagingServer } from '../stage.mjs';
 import { fixtureFetch } from './fixtures.mjs';
-import { makeReportPrompt } from '../../js/journal.js';
+import { journalExportCitations, makeFollowUpPrompt, makeReportPrompt } from '../../js/journal.js';
 
 const sample = {
     task: 'consult', contents: [{ role: 'user', parts: [{ text: 'Fictional testing only' }] }]
@@ -89,6 +89,16 @@ test('structured drafts fall back on malformed, empty, or incomplete replies', a
     }
 });
 
+test('a complete journal summary and discussion is usable when the model omits the optional references marker', async () => {
+    const text = '|||SECTION_SUMMARY|||Evidence appraisal [PMID:12345678].\n|||SECTION_PLAN|||Discussion questions and answers.';
+    const response = await handleApi(post('/api/generate', { ...sample, task: 'journal', format: 'journal-report' }), {
+        apiKey: 'unit-test-key', takeQuota: async () => ({ allowed: true }),
+        fetcher: () => Response.json({ candidates: [{ content: { parts: [{ text }] } }] })
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).text, text);
+});
+
 test('quick generation retries a gateway error once and keeps its configured model', async () => {
     let calls = 0;
     const response = await handleApi(post('/api/generate', { ...sample, task: 'quick' }), {
@@ -136,6 +146,51 @@ test('military reports send five whole abstracts and retain official JTS index e
     assert.equal(records.length, 11);
 });
 
+test('reports and follow-ups carry extracted JTS PDF pages and preserve journal club appraisal', () => {
+    const records = [{
+        id: 'JTS:1', title: 'Staging document', url: 'https://jts.health.mil/assets/docs/cpgs/test.pdf',
+        pages: [{ number: 5, text: 'Retrieved text from physical PDF page five.' }]
+    }, { id: 'JTS:2', title: 'Index only', indexOnly: true }];
+    const draft = makeReportPrompt('training topic', '', records, true);
+    const followUp = makeFollowUpPrompt('What could change practice?', 'Previous draft', records);
+    for (const prompt of [draft, followUp]) {
+        assert.match(prompt, /"cite":"\[JTS:1:p5\]","text":"Retrieved text from physical PDF page five."/);
+        assert.match(prompt, /"id":"JTS:2","title":"Index only","note":"Official index entry only/);
+        assert.doesNotMatch(prompt, /test\.pdf/);
+    }
+    assert.match(draft, /Critical appraisal/);
+    assert.match(draft, /practice change/);
+    assert.match(draft, /extrapolations/);
+    assert.match(draft, /questions with reasoned answers/);
+    assert.equal(
+        journalExportCitations('Verified [JTS:1:p5]. Fabricated [JTS:1:p99].', records),
+        'Verified [JTS PDF page 5](<https://jts.health.mil/assets/docs/cpgs/test.pdf#page=5>). Fabricated [JTS page citation unverified].'
+    );
+});
+
+test('guideline PDF requests stay inside the official directory and accept only bounded PDF responses', async () => {
+    const request = path => new Request('http://localhost/api/journal/guideline?' + new URLSearchParams({ path }));
+    const invalidPaths = ['https://example.test/test.pdf', '/assets/docs/private/test.pdf',
+        '/assets/docs/cpgs/%2e%2e%2Ftest.pdf', '/assets/docs/cpgs/test.pdf?next=other', '/assets/docs/cpgs/notes.html'];
+    for (const path of invalidPaths) {
+        assert.equal((await handleApi(request(path), {
+            fetcher: () => assert.fail('Invalid URLs must not reach the upstream')
+        })).status, 400);
+    }
+    const path = '/assets/docs/cpgs/Training%20Guideline.pdf';
+    const pdf = '%PDF-test';
+    const response = await handleApi(request(path), { fetcher: (url, options) => {
+        assert.equal(url.href, 'https://jts.health.mil' + path);
+        assert.equal(options.redirect, 'error');
+        return new Response(pdf, { headers: { 'Content-Type': 'application/pdf', 'Content-Length': String(pdf.length) } });
+    } });
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), pdf);
+    assert.equal((await handleApi(request(path), { fetcher: () => new Response('html', {
+        headers: { 'Content-Type': 'text/html', 'Content-Length': '4' }
+    }) })).status, 503);
+});
+
 test('a local minute cap consumes no upstream call and returns Retry-After', async () => {
     const response = await handleApi(post('/api/generate', sample), {
         apiKey: 'unit-test-key', takeQuota: async () => ({ allowed: false, retryAfter: 12 }),
@@ -174,7 +229,15 @@ test('both journal source routes return canonical PubMed links and include JTS o
         assert.equal(records[0].year, '2025');
         assert.equal(records[0].abstract, 'This is a synthetic fixture for testing the portal.');
         assert.equal(records.some(record => record.indexOnly), club === 'military');
+        assert.equal(records.some(record => record.url.endsWith('/Hosted_Heat.pdf')), false);
+        assert.equal(records.some(record => record.url.endsWith('/K9_Heat_Fixture.pdf')), false);
     }
+    const canine = await handleApi(post('/api/journal/sources', {
+        club: 'military', topic: 'K9 heat acclimatization'
+    }), { fetcher: fixtureFetch });
+    const { records } = await canine.json();
+    assert.ok(records.some(record => record.url.endsWith('/K9_Heat_Fixture.pdf')));
+    assert.equal(records.some(record => record.url.endsWith('/Heat_Fixture.pdf')), false);
 });
 
 test('sources recover from PubMed gateway errors and network timeouts before using the fallback', async () => {

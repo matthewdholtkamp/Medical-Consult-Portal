@@ -1,4 +1,4 @@
-import { findJournalSources } from './sources.mjs';
+import { findJournalSources, jtsPdfUrl } from './sources.mjs';
 
 const flashLite = 'gemini-3.5-flash-lite';
 const hydrogen = 'gemini-4-hydrogen';
@@ -16,7 +16,7 @@ const draftAttempts = [[hydrogen, 16_000], [flashLite, 20_000]];
 const attemptsByTask = {
     quick: [[flashLite, 12_000], [flashLite, 18_000]],
     consult: draftAttempts,
-    journal: draftAttempts,
+    journal: [[hydrogen, 26_000], [flashLite, 32_000]],
     vision: [[flash, 45_000], [hydrogen, 45_000]],
     speech: [[speech, 110_000]]
 };
@@ -39,6 +39,30 @@ export function json(value, status = 200, headers = {}) {
 
 function reject(status, message, headers) {
     return json({ error: message }, status, headers);
+}
+
+async function getGuidelinePdf(path, fetcher) {
+    const url = jtsPdfUrl(path);
+    if (!url) return reject(400, 'Choose a PDF from the official JTS guideline directory.');
+    const unavailable = () => reject(503, 'The JTS PDF is temporarily unavailable for reading.');
+    try {
+        const response = await fetcher(url, {
+            redirect: 'error', signal: AbortSignal.timeout(15_000),
+            headers: { Accept: 'application/pdf' }
+        });
+        const length = Number(response.headers.get('content-length'));
+        if (!response.ok || !response.body || !/^application\/pdf\b/i.test(response.headers.get('content-type') ?? '') ||
+            !Number.isSafeInteger(length) || length <= 0 || length > 8 * 1024 * 1024) {
+            await response.body?.cancel().catch(() => {});
+            return unavailable();
+        }
+        return new Response(response.body, { headers: {
+            'Content-Type': 'application/octet-stream', 'Content-Length': String(length),
+            'Cache-Control': 'public, max-age=900', 'X-Content-Type-Options': 'nosniff'
+        } });
+    } catch {
+        return unavailable();
+    }
 }
 
 async function readJson(request) {
@@ -142,7 +166,12 @@ function gatewayError(status, retryAfter) {
 
 function hasDraftFormat(text, { task, format }) {
     if (format === 'journal-report') {
-        return ['SUMMARY', 'PLAN', 'REFS'].every(section => text.includes(`|||SECTION_${section}|||`));
+        // The portal renders references from retrieved records, so the model's references section is optional.
+        const summary = text.indexOf('|||SECTION_SUMMARY|||');
+        const discussion = text.indexOf('|||SECTION_PLAN|||');
+        return summary !== -1 && discussion > summary &&
+            Boolean(text.slice(summary + '|||SECTION_SUMMARY|||'.length, discussion).trim()) &&
+            Boolean(text.slice(discussion + '|||SECTION_PLAN|||'.length).split('|||SECTION_REFS|||')[0].trim());
     }
     if (task !== 'consult' || format !== 'json') return true;
     try {
@@ -235,13 +264,17 @@ async function generate(data, apiKey, takeQuota, fetcher) {
 
 export async function handleApi(request, { apiKey, takeQuota, fetcher = fetch }) {
     const url = new URL(request.url);
-    if (!['/api/generate', '/api/journal/sources'].includes(url.pathname)) {
+    if (!['/api/generate', '/api/journal/sources', '/api/journal/guideline'].includes(url.pathname)) {
         return reject(404, 'Unknown API route.');
     }
-    if (request.method !== 'POST') return reject(405, 'Use POST.', { Allow: 'POST' });
     if (request.headers.get('origin') && request.headers.get('origin') !== url.origin) {
         return reject(403, 'Open the portal to use its API.');
     }
+    if (url.pathname === '/api/journal/guideline') {
+        if (request.method !== 'GET') return reject(405, 'Use GET.', { Allow: 'GET' });
+        return getGuidelinePdf(url.searchParams.get('path'), fetcher);
+    }
+    if (request.method !== 'POST') return reject(405, 'Use POST.', { Allow: 'POST' });
     const { data, error } = await readJson(request);
     if (error) return error;
     if (!data || typeof data !== 'object' || Array.isArray(data)) return reject(400, 'The request is invalid.');

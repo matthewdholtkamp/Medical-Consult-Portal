@@ -3,6 +3,7 @@ const europePmcSearch = 'https://www.ebi.ac.uk/europepmc/webservices/rest/search
 const jtsIndex = 'https://jts.health.mil/index.cfm/CPGs/cpgs';
 const retryablePubMedStatuses = new Set([408, 429, 500, 502, 503, 504]);
 const retractionTypes = /^(retracted publication|retraction of publication)$/i;
+const genericJtsTerms = new Set('care guideline guidelines injury management medical medicine military monitoring operational prevention protocol protocols treatment'.split(' '));
 const stopWords = new Set(
     'a an and are as at based by can club comparing compared does for from how in is it journal literature of on or outcomes published review studies study than that the their to trial trials use using versus vs was what when which with would'.split(' ')
 );
@@ -25,7 +26,7 @@ function cleanText(value) {
 
 function topicTerms(topic) {
     return [...new Set(topic.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}-]*/gu) ?? [])]
-        .filter(term => term.length >= 3 && !stopWords.has(term)).slice(0, 12);
+        .filter(term => (term.length >= 3 || term === 'k9') && !stopWords.has(term)).slice(0, 12);
 }
 
 function queryVariants(fields) {
@@ -164,10 +165,38 @@ async function getIndexedAbstracts(terms, fetcher) {
     }
 }
 
+export function jtsPdfUrl(path) {
+    if (typeof path !== 'string' || !path.startsWith('/assets/docs/cpgs/')) return null;
+    try {
+        const name = decodeURIComponent(path.slice('/assets/docs/cpgs/'.length));
+        if (!/^[\w(),.+&' -]{1,240}\.pdf$/i.test(name)) return null;
+        return new URL('/assets/docs/cpgs/' + encodeURIComponent(name), jtsIndex);
+    } catch {
+        return null;
+    }
+}
+
+async function getJtsIndex(fetcher) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+        let response;
+        try {
+            response = await fetcher(jtsIndex, { signal: AbortSignal.timeout(6500) });
+            if (response.ok) return await response.text();
+        } catch {
+            continue;
+        }
+        await response.body?.cancel().catch(() => {});
+        if (response.status < 500) break;
+    }
+    throw new Error('JTS index unavailable');
+}
+
 async function getJts(terms, fetcher) {
-    const response = await fetcher(jtsIndex, { signal: AbortSignal.timeout(6500) });
-    if (!response.ok) throw new Error('JTS index unavailable');
-    const html = await response.text();
+    const html = (await getJtsIndex(fetcher))
+        .replace(/<b>\s*(?:HOSTED GUIDELINES|FORMS|INFOGRAPHICS)\s*<\/b>\s*<ul\b[^>]*>[\s\S]*?<\/ul>/gi, '');
+    const anchors = terms.filter(term => !genericJtsTerms.has(term));
+    const animalTerm = /\b(?:k9|mwd|canine|dogs?)\b/i;
+    const animalTopic = terms.some(term => animalTerm.test(term));
     const entries = new Map();
     for (const match of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
         const title = cleanText(match[2]);
@@ -178,14 +207,18 @@ async function getJts(terms, fetcher) {
         } catch {
             continue;
         }
-        if (link.origin !== 'https://jts.health.mil' || !link.pathname.toLowerCase().endsWith('.pdf')) continue;
+        if (link.origin !== 'https://jts.health.mil' || link.search || !jtsPdfUrl(link.pathname) ||
+            /\b(?:index file|author guidance|infographic|checklist|worksheet|handouts?|forms?)\b/i.test(title)) continue;
+        const filename = decodeURIComponent(link.pathname.split('/').at(-1)).replace(/[_-]/g, ' ');
+        if ((animalTerm.test(title) || animalTerm.test(filename)) !== animalTopic) continue;
         const titleWords = new Set(topicTerms(title));
-        let score = 0;
-        for (const term of terms) if (titleWords.has(term)) score++;
+        const filenames = new Set(topicTerms(filename));
+        const hits = anchors.filter(term => titleWords.has(term) || filenames.has(term));
+        const score = hits.reduce((sum, term) => sum + (titleWords.has(term) ? 2 : 1), 0);
         if (score && !entries.has(link.href)) entries.set(link.href, { title, url: link.href, score });
     }
     const ranked = [...entries.values()].sort((a, b) => b.score - a.score).slice(0, 3)
-        .map(({ title, url }, index) => ({ id: `JTS:${index + 1}`, title, url, indexOnly: true }));
+        .map(({ title, url }, index) => ({ id: `JTS:${index + 1}`, title, url, indexOnly: true, guidelinePdf: true }));
     return ranked.length ? ranked : [jtsIndexRecord];
 }
 
