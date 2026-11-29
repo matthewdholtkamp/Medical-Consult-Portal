@@ -253,28 +253,6 @@
         .badge-consensus-controversial { background: rgba(239, 68, 68, 0.15); color: #f87171; border-color: #dc2626; }
         .badge-consensus-evolving { background: rgba(147, 51, 234, 0.15); color: #c084fc; border-color: #9333ea; border-style: dotted; }
 
-        /* Loading Animation */
-        .pulse-ring {
-            display: inline-block;
-            width: 64px;
-            height: 64px;
-        }
-        .pulse-ring:after {
-            content: " ";
-            display: block;
-            width: 46px;
-            height: 46px;
-            margin: 1px;
-            border-radius: 50%;
-            border: 5px solid var(--accent);
-            border-color: var(--accent) transparent var(--accent) transparent;
-            animation: ring 1.2s linear infinite;
-        }
-        @keyframes ring {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-        }
-
         /* Toast Notification */
         #toast {
             visibility: hidden;
@@ -342,6 +320,18 @@
             <strong>Educational use only.</strong> Use public research topics and omit all patient or sensitive information. Not medical advice. Verify all citations and guidelines clinically.
         </div>
 
+        <ol id="journalProgress" aria-label="Journal Club progress" class="mb-4 grid grid-cols-3 gap-2 text-sm">
+            <li data-step="topic" aria-current="step" class="rounded-md border border-slate-700 px-2 py-2 text-center text-slate-400 aria-[current=step]:border-indigo-400 aria-[current=step]:bg-indigo-950 aria-[current=step]:font-semibold aria-[current=step]:text-white">1. Topic</li>
+            <li data-step="refine" class="rounded-md border border-slate-700 px-2 py-2 text-center text-slate-400 aria-[current=step]:border-indigo-400 aria-[current=step]:bg-indigo-950 aria-[current=step]:font-semibold aria-[current=step]:text-white">2. Refine</li>
+            <li data-step="report" class="rounded-md border border-slate-700 px-2 py-2 text-center text-slate-400 aria-[current=step]:border-indigo-400 aria-[current=step]:bg-indigo-950 aria-[current=step]:font-semibold aria-[current=step]:text-white">3. Report</li>
+        </ol>
+        <p id="generationStatus" role="status" tabindex="-1" class="mb-3 text-sm text-slate-200 empty:mb-0"></p>
+        <progress id="loader" aria-label="Journal Club request in progress" class="mb-4 hidden h-2 w-full accent-indigo-400"></progress>
+        <div id="journalRecovery" class="mb-4 hidden flex-wrap gap-2">
+            <button type="button" id="retryJournalRequest" class="min-h-11 rounded-lg bg-indigo-700 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400" hidden></button>
+            <button type="button" id="recoverJournalSources" class="min-h-11 rounded-lg border border-slate-500 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400" hidden></button>
+        </div>
+
         <!-- STEP 1: Initial Topic -->
         <div id="step1" class="glass-panel rounded-xl p-6 shadow-2xl mb-6">
             <form id="queryForm" class="space-y-4">
@@ -353,7 +343,7 @@
                 </div>
                 <button type="submit" id="btnRefine"
                         class="w-full bg-indigo-700 hover:bg-indigo-600 text-white font-bold py-3 px-6 rounded-lg transition duration-200 flex justify-center items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-800">
-                    <span>Initialize Refinement</span>
+                    <span>Refine topic</span>
                     <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10.293 3.293a1 1 0 011.414 0l6 6a1 1 0 010 1.414l-6 6a1 1 0 01-1.414-1.414L14.586 11H3a1 1 0 110-2h11.586l-4.293-4.293a1 1 0 010-1.414z" clip-rule="evenodd" /></svg>
                 </button>
                 <button type="submit" id="btnSourcesOnly" class="w-full rounded-lg border border-slate-500 px-4 py-3 font-semibold text-white hover:bg-slate-700">
@@ -363,8 +353,7 @@
         </div>
 
         <!-- STEP 2: Refinement (Dynamic) -->
-        <p id="generationStatus" class="text-amber-200 text-sm mb-3" role="status"></p>
-        <section id="sourceFallback" class="glass-panel hidden rounded-xl p-5 mb-6"></section>
+        <section id="sourceFallback" tabindex="-1" aria-label="Retrieved sources" class="glass-panel hidden rounded-xl p-5 mb-6"></section>
 
         <div id="step2" class="glass-panel rounded-xl p-6 shadow-2xl mb-6 hidden">
             <!-- UPDATED HEADER -->
@@ -374,20 +363,14 @@
                 
                 <div class="flex gap-4 pt-2">
                     <button type="button" id="btnBackToStep1" class="w-1/3 bg-slate-700 hover:bg-slate-600 text-white font-bold py-3 px-4 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-800">
-                        Back
+                        Edit topic
                     </button>
                     <button type="submit" id="btnGenerate"
                             class="w-2/3 bg-gradient-to-r from-orange-600 to-red-600 hover:from-orange-500 hover:to-red-500 text-white font-bold py-3 px-6 rounded-lg shadow-lg transform transition hover:scale-[1.01] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-800">
-                        Generate Analysis
+                        Generate report
                     </button>
                 </div>
             </form>
-        </div>
-
-        <!-- Loader -->
-        <div id="loader" class="hidden text-center py-12">
-            <div class="pulse-ring"></div>
-            <p id="loaderText" class="mt-4 text-orange-400 font-mono text-sm animate-pulse">Analyzing Clinical Trials...</p>
         </div>
 
         <!-- STEP 3: Results -->
@@ -500,13 +483,12 @@
     <script type="module">
         import { setupSharing } from './js/sharing.js';
         import { callGeminiText, callJournalReport, fetchJournalSources, synthesizeSpeech } from './js/api.js';
-        import { renderRefinementQuestions, makeReportPrompt, makeFollowUpPrompt, journalMarkdown, showJournalSources } from './js/journal.js';
+        import { setupJournalProgress, renderRefinementQuestions, makeReportPrompt, makeFollowUpPrompt, journalMarkdown, showJournalSources } from './js/journal.js';
 
         // DOM Elements
         const el = id => document.getElementById(id);
         const queryForm = el('queryForm');
         const refineForm = el('refinementForm');
-        const loader = el('loader');
         const results = el('results');
         const dynamicInputs = el('dynamicInputs');
         const followUpForm = el('followUpForm');
@@ -519,7 +501,7 @@
         let storedContext = "";
         let storedPlan = "";
         let evidence = { records: [], unavailable: [] };
-        const status = el('generationStatus');
+        const progress = setupJournalProgress('general');
         const sourceFallback = el('sourceFallback');
 
         // Toast Notification Function
@@ -582,12 +564,18 @@
         el('btnBackToStep1').addEventListener('click', () => {
             el('step2').classList.add('hidden');
             el('step1').classList.remove('hidden');
+            sourceFallback.classList.add('hidden');
+            progress.step('topic');
+            progress.message();
+            el('initialQuestion').focus();
         });
 
         // Back to Step 2 (From Results)
         const goBackToRefine = () => {
             el('results').classList.add('hidden');
             el('step2').classList.remove('hidden');
+            progress.step('refine');
+            progress.message();
         };
         el('btnBackToRefine').addEventListener('click', goBackToRefine);
         el('btnBackToRefineBottom').addEventListener('click', goBackToRefine);
@@ -605,24 +593,14 @@
             e.preventDefault();
             const topic = el('initialQuestion').value.trim();
             if (!topic) return;
-            status.textContent = '';
-            sourceFallback.classList.add('hidden');
-            el('step1').classList.add('hidden');
-
             if (e.submitter?.id === 'btnSourcesOnly') {
-                showLoader('Retrieving published records…');
-                try {
-                    const sources = await fetchJournalSources(topic, 'general');
-                    showJournalSources(sourceFallback, sources);
-                } catch {
-                    status.textContent = 'The literature service could not be reached. Your topic is still available to retry.';
-                } finally {
-                    hideLoader();
-                    el('step1').classList.remove('hidden');
-                }
+                await progress.findSourcesOnly('step1');
                 return;
             }
-            showLoader('Preparing refinement questions…');
+            sourceFallback.classList.add('hidden');
+            el('step1').classList.add('hidden');
+            progress.step('refine');
+            progress.start('Preparing refinement questions…');
 
             const prompt = `
                 Topic: "${topic}"
@@ -638,7 +616,9 @@
             try {
                 const response = await callGeminiText('', prompt);
                 const questions = response.split('\n').map(line => line.trim()).filter(line => line.length > 5).slice(0, 5);
+                if (!questions.length) throw new Error('No refinement questions returned');
                 renderRefinementQuestions(dynamicInputs, questions);
+                progress.message();
 
             } catch {
                 renderRefinementQuestions(dynamicInputs, [
@@ -646,9 +626,11 @@
                     'What intervention, comparison, or outcome matters most?',
                     'Which study design or limits should the discussion address?'
                 ]);
-                status.textContent = 'Gemini could not suggest questions. You can still refine the topic or search for sources.';
+                progress.message('Gemini could not suggest questions. Use the prompts below to refine your topic, or look up sources now.', {
+                    sources: { label: 'Find sources only', run: () => progress.findSourcesOnly('step2') }
+                });
             } finally {
-                hideLoader();
+                progress.finish();
                 el('step2').classList.remove('hidden');
             }
         });
@@ -661,21 +643,21 @@
                 .filter(input => input.value.trim())
                 .map(input => `${input.previousElementSibling.textContent} ${input.value}`).join('\n');
 
-            status.textContent = '';
             sourceFallback.classList.add('hidden');
-            showLoader('Retrieving published records…');
+            progress.step('report');
+            progress.start('Looking up published sources for the report…');
             el('step2').classList.add('hidden');
             evidence = { records: [], unavailable: [] };
 
             try {
                 evidence = await fetchJournalSources(topic, 'general');
                 if (!evidence.records.some(record => record.abstract)) {
-                    status.textContent = 'No matching abstracts were available to synthesize. Try a shorter topic.';
-                    showJournalSources(sourceFallback, evidence);
-                    el('step2').classList.remove('hidden');
+                    progress.reportFailed(evidence.unavailable.includes('PubMed')
+                        ? 'PubMed is temporarily unavailable. You can retry with the same topic and scope.'
+                        : 'No matching abstracts were found. You can edit the topic or retry with the same scope.', evidence);
                     return;
                 }
-                showLoader('Synthesizing the retrieved evidence…');
+                progress.start('Writing the report from the retrieved evidence…');
                 const mainPrompt = makeReportPrompt(topic, details, evidence.records, false);
                 const rawText = await callJournalReport(mainPrompt);
 
@@ -839,17 +821,16 @@
                 // Color Code Alerts
                 colorCodeBlockquotes();
 
-                hideLoader();
                 el('results').classList.remove('hidden');
+                progress.message('Report ready.');
 
-            } catch (err) {
-                status.textContent = evidence.records.length
-                    ? 'The report could not be generated. Review the retrieved sources below or retry with the same scope.'
-                    : err.message;
-                if (evidence.records.length || evidence.unavailable.length) showJournalSources(sourceFallback, evidence);
-                el('step2').classList.remove('hidden');
+            } catch (error) {
+                const message = error.status === 429
+                    ? 'Gemini has reached its request limit. Your work is still available while you wait to retry.'
+                    : 'The report could not be generated. Your topic and scope are still available.';
+                progress.reportFailed(message, evidence);
             } finally {
-                hideLoader();
+                progress.finish();
             }
         });
 
@@ -1005,36 +986,6 @@
             }
         });
 
-        // Utilities
-        let loaderInterval;
-        const LOADING_TIPS = [
-            "Checking for retracted papers...",
-            "Cross-referencing current Guidelines...",
-            "Verifying P-values and Confidence Intervals...",
-            "Synthesizing Clinical Pearls...",
-            "Consulting the Evidence Matrix...",
-            "Reviewing Exclusion Criteria..."
-        ];
-
-        function showLoader(text) {
-            el('loaderText').innerText = text;
-            el('loader').classList.remove('hidden');
-
-            // Cycle tips every 2.5 seconds to reduce perceived latency
-            let i = 0;
-            if (loaderInterval) clearInterval(loaderInterval);
-            loaderInterval = setInterval(() => {
-                const tip = LOADING_TIPS[i % LOADING_TIPS.length];
-                el('loaderText').innerText = `${text}\n\n(Step: ${tip})`;
-                i++;
-            }, 2500);
-        }
-
-        function hideLoader() {
-            if (loaderInterval) clearInterval(loaderInterval);
-            el('loader').classList.add('hidden');
-        }
-        
         el('btnCopy').onclick = () => {
             navigator.clipboard.writeText(storedSummary);
             showToast("Summary copied!");

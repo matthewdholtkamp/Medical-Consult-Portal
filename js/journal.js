@@ -1,4 +1,86 @@
-import { renderMarkdown } from './api.js';
+import { fetchJournalSources, renderMarkdown } from './api.js';
+
+export function setupJournalProgress(club) {
+    const el = id => document.getElementById(id);
+    const steps = [...document.querySelectorAll('#journalProgress [data-step]')];
+    const status = el('generationStatus');
+    const loader = el('loader');
+    const recovery = el('journalRecovery');
+    const retryButton = el('retryJournalRequest');
+    const sourcesButton = el('recoverJournalSources');
+    const sourceFallback = el('sourceFallback');
+    let actions = {};
+
+    retryButton.addEventListener('click', () => actions.retry?.run());
+    sourcesButton.addEventListener('click', () => actions.sources?.run());
+
+    function step(name) {
+        for (const item of steps) {
+            if (item.dataset.step === name) item.setAttribute('aria-current', 'step');
+            else item.removeAttribute('aria-current');
+        }
+    }
+
+    function message(text = '', options = {}) {
+        actions = options;
+        status.textContent = text;
+        for (const [button, action] of [[retryButton, options.retry], [sourcesButton, options.sources]]) {
+            button.hidden = !action;
+            button.textContent = action?.label ?? '';
+        }
+        const hasActions = Boolean(options.retry || options.sources);
+        recovery.classList.toggle('hidden', !hasActions);
+        recovery.classList.toggle('flex', hasActions);
+        if (hasActions) status.focus();
+    }
+
+    function start(text) {
+        message(text);
+        loader.classList.remove('hidden');
+    }
+
+    function finish() {
+        loader.classList.add('hidden');
+    }
+
+    async function findSourcesOnly(sectionId) {
+        const topic = el('initialQuestion').value.trim();
+        if (!topic) return;
+        const panel = el(sectionId);
+        const retry = { label: 'Retry source lookup', run: () => findSourcesOnly(sectionId) };
+        panel.classList.add('hidden');
+        sourceFallback.classList.add('hidden');
+        start('Looking up published sources…');
+        try {
+            const sources = await fetchJournalSources(topic, club);
+            showJournalSources(sourceFallback, sources);
+            if (sources.unavailable.length) {
+                message('Some sources are temporarily unavailable. You can review the links below or retry.', { retry });
+            } else {
+                message(sources.records.length ? 'Sources ready. Review the links below.' : 'No sources found. Edit the topic and try again.');
+            }
+        } catch {
+            message('The literature service is unavailable. Your topic is still available.', { retry });
+        } finally {
+            finish();
+            panel.classList.remove('hidden');
+        }
+    }
+
+    function reportFailed(text, evidence) {
+        step('refine');
+        el('step2').classList.remove('hidden');
+        if (evidence.records.length || evidence.unavailable.length) showJournalSources(sourceFallback, evidence);
+        message(text, {
+            retry: { label: 'Retry report', run: () => el('refinementForm').requestSubmit() },
+            sources: evidence.records.length
+                ? { label: 'View retrieved sources', run: () => sourceFallback.focus() }
+                : { label: 'Find sources only', run: () => findSourcesOnly('step2') }
+        });
+    }
+
+    return { step, message, start, finish, findSourcesOnly, reportFailed };
+}
 
 export function renderRefinementQuestions(container, questions) {
     const rows = questions.map((question, index) => {

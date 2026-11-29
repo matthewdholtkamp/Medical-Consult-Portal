@@ -414,8 +414,7 @@
                                     placeholder="Ask a clinical question"
                                     class="w-full bg-transparent text-slate-200 placeholder-slate-400 p-3 sm:p-4 sm:pl-5 min-h-[60px] max-h-48 resize-none focus:outline-none rounded-2xl focus-visible:outline-none"
                                     rows="1"
-                                    onkeydown="if(event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if(this.value.trim()) askDrHoltkamp(); }"
-                                    oninput="this.style.height = ''; this.style.height = this.scrollHeight + 'px'; document.getElementById('askBtn').disabled = !this.value.trim();"></textarea>
+                                    onkeydown="if(event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if(this.value.trim()) askDrHoltkamp(); }"></textarea>
                                 
                                 <div class="flex flex-wrap items-center justify-between gap-2 px-2 sm:px-3 pb-3 relative">
                                     <!-- New Question Button (Hidden by default) -->
@@ -446,9 +445,14 @@
                                     </div>
                                 </div>
                             </div>
-                            <p class="text-xs text-slate-500 mt-3 ml-1">
-                                Educational simulations only. Use fictional cases. No patient or sensitive information.
-                            </p>
+                            <div class="mt-2 flex max-w-3xl flex-wrap items-center justify-between gap-x-3">
+                                <p class="text-xs text-slate-400">
+                                    Educational simulations only. Use fictional cases. No patient or sensitive information.
+                                </p>
+                                <button type="button" id="sample-case" class="min-h-11 rounded-md text-sm font-medium text-blue-300 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:text-slate-500 disabled:no-underline">
+                                    Try a sample case
+                                </button>
+                            </div>
                         </div>
                     </div>
 
@@ -716,6 +720,27 @@ ADTMC, ADTMC+, Internal Medicine, ICU, Cardiology, Neurology, Pediatrics, Psychi
 
         // Chat History for Stateful Reasoning
         let chatHistory = [];
+        let chatPending = false;
+        const chatInput = document.getElementById('chatInput');
+        const askBtn = document.getElementById('askBtn');
+        const sampleButton = document.getElementById('sample-case');
+
+        function syncChatInput() {
+            chatInput.style.height = '';
+            if (chatInput.value) chatInput.style.height = chatInput.scrollHeight + 'px';
+            const hasDraft = Boolean(chatInput.value.trim());
+            askBtn.disabled = chatPending || !hasDraft;
+            sampleButton.disabled = chatPending || hasDraft;
+        }
+
+        chatInput.addEventListener('input', syncChatInput);
+        sampleButton.addEventListener('click', () => {
+            if (chatPending || chatInput.value.trim()) return;
+            chatInput.value = 'Fictional training case: An adult rolled their ankle yesterday and can still walk. What questions and exam findings would help narrow the possibilities?';
+            syncChatInput();
+            chatInput.focus();
+        });
+        syncChatInput();
 
         async function callGeminiDrHoltkamp(systemPrompt, userQuery) {
             const user = { role: 'user', parts: [{ text: userQuery }] };
@@ -727,8 +752,8 @@ ADTMC, ADTMC+, Internal Medicine, ICU, Cardiology, Neurology, Pediatrics, Psychi
         }
 
         window.resetConsult = function() {
-            document.getElementById('chatInput').value = '';
-            document.getElementById('askBtn').disabled = true;
+            chatInput.value = '';
+            syncChatInput();
             const conversationHistory = document.getElementById('conversationHistory');
             conversationHistory.innerHTML = '';
             document.getElementById('newQuestionBtn').classList.add('hidden');
@@ -913,18 +938,15 @@ ADTMC, ADTMC+, Internal Medicine, ICU, Cardiology, Neurology, Pediatrics, Psychi
 
         // Main Function
         window.askDrHoltkamp = async function() {
-            const queryInput = document.getElementById('chatInput');
-            const query = queryInput.value.trim();
-            if (!query) return;
+            const query = chatInput.value.trim();
+            if (chatPending || !query) return;
 
             // UI Reset
-            queryInput.value = '';
-            queryInput.style.height = '';
-
-            const askBtn = document.getElementById('askBtn');
+            chatPending = true;
+            chatInput.value = '';
+            syncChatInput();
             const newQuestionBtn = document.getElementById('newQuestionBtn');
 
-            askBtn.disabled = true;
             askBtn.textContent = "Consulting...";
             newQuestionBtn.classList.add('hidden');
 
@@ -945,7 +967,8 @@ ADTMC, ADTMC+, Internal Medicine, ICU, Cardiology, Neurology, Pediatrics, Psychi
                     </div>
                 `);
             } finally {
-                askBtn.disabled = !document.getElementById('chatInput').value.trim();
+                chatPending = false;
+                syncChatInput();
                 askBtn.textContent = "Ask Dr. H";
                 newQuestionBtn.classList.remove('hidden');
             }
