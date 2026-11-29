@@ -1,5 +1,8 @@
 const pubmed = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/';
+const europePmcSearch = 'https://www.ebi.ac.uk/europepmc/webservices/rest/search';
 const jtsIndex = 'https://jts.health.mil/index.cfm/CPGs/cpgs';
+const retryablePubMedStatuses = new Set([408, 429, 500, 502, 503, 504]);
+const retractionTypes = /^(retracted publication|retraction of publication)$/i;
 const stopWords = new Set(
     'a an and are as at based by can club comparing compared does for from how in is it journal literature of on or outcomes published review studies study than that the their to trial trials use using versus vs was what when which with would'.split(' ')
 );
@@ -25,19 +28,47 @@ function topicTerms(topic) {
         .filter(term => term.length >= 3 && !stopWords.has(term)).slice(0, 12);
 }
 
-async function pubMedRequest(path, params, fetcher) {
+function queryVariants(fields) {
+    return [...new Set([
+        fields.join(' AND '),
+        fields.length > 3 ? fields.slice(0, 2).join(' AND ') + ` AND (${fields.slice(2).join(' OR ')})` : fields.join(' AND '),
+        fields.slice(0, 2).join(' AND ')
+    ])];
+}
+
+function retryDelay(header) {
+    if (!header) return 1000;
+    const seconds = Number(header);
+    const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(header) - Date.now();
+    return Number.isFinite(delay) ? Math.max(0, delay) : 1000;
+}
+
+async function pubMedRequest(path, params, fetcher, deadline) {
     const url = new URL(path, pubmed);
     url.search = new URLSearchParams({ db: 'pubmed', ...params });
+    let retryAt = 0;
     for (let attempt = 0; attempt < 2; attempt++) {
         // NCBI allows three requests per second per IP without an API key.
-        const start = Math.max(Date.now(), nextPubMedCall);
+        const now = Date.now();
+        const start = Math.max(now, nextPubMedCall, retryAt);
+        if (start >= deadline) break;
         nextPubMedCall = start + 350;
-        if (start > Date.now()) await new Promise(resolve => setTimeout(resolve, start - Date.now()));
-        const response = await fetcher(url, { signal: AbortSignal.timeout(6000) });
+        if (start > now) await new Promise(resolve => setTimeout(resolve, start - now));
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        let response;
+        try {
+            response = await fetcher(url, { signal: AbortSignal.timeout(Math.min(6000, remaining)) });
+        } catch {
+            retryAt = Date.now() + retryDelay();
+            continue;
+        }
         if (response.ok) return response;
-        if (attempt || ![429, 503].includes(response.status)) break;
-        const requestedDelay = Number(response.headers.get('Retry-After')) || 1.2;
-        await new Promise(resolve => setTimeout(resolve, Math.min(requestedDelay, 3) * 1000));
+        await response.body?.cancel().catch(() => {});
+        if (!retryablePubMedStatuses.has(response.status)) break;
+        retryAt = Date.now() + retryDelay(response.headers.get('Retry-After'));
+        // Leave longer provider cooldowns to the fallback instead of keeping the browser waiting.
+        if (retryAt - Date.now() > 3000) break;
     }
     throw new Error('PubMed unavailable');
 }
@@ -70,28 +101,67 @@ function pubMedRecords(xml) {
 }
 
 async function getPubMed(terms, fetcher) {
-    if (!terms.length) return [];
-    const query = terms.map(term => `${term}[Title/Abstract]`);
-    const variants = [
-        query.join(' AND '),
-        query.length > 3 ? query.slice(0, 2).join(' AND ') + ` AND (${query.slice(2).join(' OR ')})` : query.join(' AND '),
-        query.slice(0, 2).join(' AND ')
-    ];
+    const deadline = Date.now() + 16_000;
     const ids = new Set();
-    for (const variant of new Set(variants)) {
+    for (const variant of queryVariants(terms.map(term => `${term}[Title/Abstract]`))) {
         const search = await pubMedRequest('esearch.fcgi', {
             term: `(${variant}) NOT (retracted publication[pt] OR retraction of publication[pt])`,
             retmode: 'json', retmax: '12', sort: 'relevance'
-        }, fetcher);
-        const result = await search.json();
-        for (const id of result.esearchresult?.idlist ?? []) if (/^\d{1,12}$/.test(id)) ids.add(id);
+        }, fetcher, deadline);
+        const { esearchresult } = await search.json();
+        if (!Array.isArray(esearchresult?.idlist)) throw new Error('Invalid PubMed search result');
+        for (const id of esearchresult.idlist) if (/^\d{1,12}$/.test(id)) ids.add(id);
         if (ids.size >= 7) break;
     }
     if (!ids.size) return [];
     const response = await pubMedRequest('efetch.fcgi', {
         id: [...ids].slice(0, 12).join(','), rettype: 'abstract', retmode: 'xml'
-    }, fetcher);
-    return pubMedRecords(await response.text()).slice(0, 10);
+    }, fetcher, deadline);
+    const xml = await response.text();
+    if (!/<PubmedArticleSet\b/i.test(xml)) throw new Error('Invalid PubMed abstract result');
+    return pubMedRecords(xml).slice(0, 10);
+}
+
+async function getIndexedAbstracts(terms, fetcher) {
+    if (!terms.length) return [];
+    try {
+        return await getPubMed(terms, fetcher);
+    } catch {
+        // Europe PMC can return PubMed-indexed abstracts directly, without a second fetch.
+        const signal = AbortSignal.timeout(10_000);
+        const variants = queryVariants(terms.map(term => `TITLE_ABS:"${term}"`));
+        for (const variant of variants) {
+            const url = new URL(europePmcSearch);
+            url.search = new URLSearchParams({
+                query: `SRC:MED AND HAS_ABSTRACT:y AND (${variant}) AND NOT (PUB_TYPE:"retracted publication" OR PUB_TYPE:"retraction of publication")`,
+                format: 'json', resultType: 'core', pageSize: '12'
+            });
+            const response = await fetcher(url, { signal });
+            if (!response.ok) throw new Error('Europe PMC unavailable');
+            const { hitCount, resultList } = await response.json();
+            const articles = resultList?.result;
+            if (!Array.isArray(articles)) throw new Error('Invalid Europe PMC search result');
+            const records = new Map();
+            for (const article of articles) {
+                const { pmid, source } = article;
+                const title = cleanText(article.title);
+                const abstract = cleanText(article.abstractText);
+                if (source !== 'MED' || !/^\d{1,12}$/.test(pmid) || !title || !abstract ||
+                    article.pubTypeList?.pubType?.some(type => retractionTypes.test(type)) || records.has(pmid)) continue;
+                records.set(pmid, {
+                    id: `PMID:${pmid}`,
+                    title,
+                    year: cleanText(article.pubYear),
+                    journal: cleanText(article.journalInfo?.journal?.title),
+                    abstract: abstract.slice(0, 3800),
+                    url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`
+                });
+            }
+            if (records.size) return [...records.values()].slice(0, 10);
+            if (hitCount > 0 && !articles.length) throw new Error('Incomplete Europe PMC search result');
+        }
+        return [];
+    }
 }
 
 async function getJts(terms, fetcher) {
@@ -122,7 +192,7 @@ async function getJts(terms, fetcher) {
 export async function findJournalSources(topic, club, fetcher = fetch) {
     const terms = topicTerms(topic);
     const [pubmed, jts] = await Promise.allSettled([
-        getPubMed(terms, fetcher),
+        getIndexedAbstracts(terms, fetcher),
         club === 'military' ? getJts(terms.filter(term => !['military', 'operational', 'guideline', 'guidelines'].includes(term)), fetcher)
             : Promise.resolve([])
     ]);

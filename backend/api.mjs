@@ -253,7 +253,7 @@ export async function handleApi(request, { apiKey, takeQuota, fetcher = fetch })
         try {
             return json(await findJournalSources(data.topic, data.club, fetcher));
         } catch {
-            return reject(502, 'The literature service is unavailable. Please try again.');
+            return reject(503, 'The literature services are temporarily unavailable. Please try again.', { 'Retry-After': '5' });
         }
     }
     return generate(data, apiKey, takeQuota, fetcher);

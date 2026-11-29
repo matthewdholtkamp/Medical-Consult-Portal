@@ -177,6 +177,92 @@ test('both journal source routes return canonical PubMed links and include JTS o
     }
 });
 
+test('sources recover from PubMed gateway errors and network timeouts before using the fallback', async () => {
+    const calls = [];
+    const response = await handleApi(post('/api/journal/sources', {
+        club: 'general', topic: 'heat acclimatization'
+    }), {
+        fetcher: (url, options) => {
+            assert.equal(url.hostname, 'eutils.ncbi.nlm.nih.gov');
+            const step = url.pathname.split('/').at(-1);
+            calls.push(step);
+            if (calls.length === 1) return new Response(null, { status: 502, headers: { 'Retry-After': '0' } });
+            if (calls.length === 3) throw new DOMException('test deadline', 'TimeoutError');
+            return fixtureFetch(url, options);
+        }
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).records[0].id, 'PMID:12345678');
+    assert.deepEqual(calls, ['esearch.fcgi', 'esearch.fcgi', 'efetch.fcgi', 'efetch.fcgi']);
+});
+
+test('both clubs can use Europe PMC when PubMed is unavailable and retain canonical citations', async () => {
+    const article = {
+        source: 'MED', pmid: '87654321', title: 'Heat &amp; exercise',
+        pubYear: '2025', journalInfo: { journal: { title: 'Fixture Journal' } },
+        abstractText: '<p>Evidence from a test fixture.</p>'
+    };
+    for (const club of ['general', 'military']) {
+        let pubMedCalls = 0;
+        const response = await handleApi(post('/api/journal/sources', {
+            club, topic: 'heat acclimatization'
+        }), {
+            fetcher: (input, options) => {
+                const url = new URL(input);
+                if (url.hostname === 'eutils.ncbi.nlm.nih.gov') {
+                    pubMedCalls++;
+                    return club === 'general'
+                        ? new Response(null, { status: 429, headers: { 'Retry-After': '60' } })
+                        : url.pathname.endsWith('esearch.fcgi') ? fixtureFetch(url, options)
+                            : new Response('Malformed result', { status: 200 });
+                }
+                if (url.hostname === 'jts.health.mil') return fixtureFetch(url, options);
+                assert.equal(url.hostname, 'www.ebi.ac.uk');
+                assert.match(url.searchParams.get('query'), /SRC:MED AND HAS_ABSTRACT:y/);
+                assert.match(url.searchParams.get('query'), /NOT \(PUB_TYPE:"retracted publication"/);
+                assert.equal(url.searchParams.get('resultType'), 'core');
+                return Response.json({ hitCount: 4, resultList: { result: [
+                    article, article,
+                    { ...article, pmid: '87654322', pubTypeList: { pubType: ['Retracted Publication'] } },
+                    { ...article, pmid: '87654323', source: 'PPR' }
+                ] } });
+            }
+        });
+        assert.equal(response.status, 200);
+        const { records, unavailable } = await response.json();
+        assert.deepEqual(unavailable, []);
+        assert.equal(pubMedCalls, club === 'general' ? 1 : 2);
+        assert.deepEqual(records.filter(record => !record.indexOnly), [{
+            id: 'PMID:87654321', title: 'Heat & exercise', year: '2025', journal: 'Fixture Journal',
+            abstract: 'Evidence from a test fixture.', url: 'https://pubmed.ncbi.nlm.nih.gov/87654321/'
+        }]);
+        assert.equal(records.some(record => record.indexOnly), club === 'military');
+    }
+});
+
+test('source lookup distinguishes no matches from an outage and preserves available JTS links', async () => {
+    const run = (club, fetcher) => handleApi(post('/api/journal/sources', {
+        club, topic: 'heat acclimatization'
+    }), { fetcher });
+    const noMatches = await run('general', url => {
+        assert.equal(url.hostname, 'eutils.ncbi.nlm.nih.gov');
+        return Response.json({ esearchresult: { idlist: [] } });
+    });
+    assert.equal(noMatches.status, 200);
+    assert.deepEqual(await noMatches.json(), { records: [], unavailable: [] });
+
+    const unavailable = (input, options) => new URL(input).hostname === 'jts.health.mil'
+        ? fixtureFetch(input, options) : new Response(null, { status: 503, headers: { 'Retry-After': '60' } });
+    const general = await run('general', unavailable);
+    assert.equal(general.status, 503);
+    assert.match(general.headers.get('Retry-After'), /^\d+$/);
+    const military = await run('military', unavailable);
+    assert.equal(military.status, 200);
+    const { records, unavailable: providers } = await military.json();
+    assert.deepEqual(providers, ['PubMed']);
+    assert.ok(records.length && records.every(record => record.indexOnly));
+});
+
 test('staging serves all public page routes and excludes archives and credentials', async t => {
     const server = stagingServer({ apiKey: 'unit-test-key', fetcher: fixtureFetch });
     t.after(() => server.close());
