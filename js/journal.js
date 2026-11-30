@@ -1,4 +1,6 @@
 import { fetchJournalSources, renderMarkdown } from './api.js';
+import { readJtsGuidelines } from './jts.js';
+import { downloadDraft } from './sharing.js';
 
 export function setupJournalProgress(club) {
     const el = id => document.getElementById(id);
@@ -8,11 +10,14 @@ export function setupJournalProgress(club) {
     const recovery = el('journalRecovery');
     const retryButton = el('retryJournalRequest');
     const sourcesButton = el('recoverJournalSources');
+    const briefButton = el('downloadJournalEvidence');
     const sourceFallback = el('sourceFallback');
     let actions = {};
+    let reportSnapshot;
 
     retryButton.addEventListener('click', () => actions.retry?.run());
     sourcesButton.addEventListener('click', () => actions.sources?.run());
+    briefButton.addEventListener('click', () => actions.brief?.run());
 
     function step(name) {
         for (const item of steps) {
@@ -24,11 +29,12 @@ export function setupJournalProgress(club) {
     function message(text = '', options = {}) {
         actions = options;
         status.textContent = text;
-        for (const [button, action] of [[retryButton, options.retry], [sourcesButton, options.sources]]) {
+        const controls = [[retryButton, options.retry], [sourcesButton, options.sources], [briefButton, options.brief]];
+        for (const [button, action] of controls) {
             button.hidden = !action;
             button.textContent = action?.label ?? '';
         }
-        const hasActions = Boolean(options.retry || options.sources);
+        const hasActions = controls.some(([, action]) => action);
         recovery.classList.toggle('hidden', !hasActions);
         recovery.classList.toggle('flex', hasActions);
         if (hasActions) status.focus();
@@ -43,6 +49,40 @@ export function setupJournalProgress(club) {
         loader.classList.add('hidden');
     }
 
+    function clearReportEvidence() {
+        reportSnapshot = undefined;
+    }
+
+    async function loadReportEvidence(topic, details) {
+        if (reportSnapshot?.topic === topic && reportSnapshot.details === details) {
+            return reportSnapshot.evidence;
+        }
+        reportSnapshot = undefined;
+        start('Looking up published sources for the report…');
+        const evidence = await fetchJournalSources(topic, club);
+        if (club === 'military' && evidence.records.some(record => record.guidelinePdf)) {
+            start('Reading the matched JTS guideline PDFs…');
+            evidence.records = await readJtsGuidelines(evidence.records, topic, details);
+            if (!evidence.records.some(record => record.pages?.length)) evidence.unavailable.push('JTS guideline text');
+        }
+        if (evidence.records.some(record => record.abstract || record.pages?.length)) {
+            reportSnapshot = { topic, details, evidence };
+        }
+        return evidence;
+    }
+
+    function briefAction(topic, details, evidence) {
+        if (!evidence.records.length) return undefined;
+        return {
+            label: 'Download evidence brief',
+            run: () => downloadDraft(
+                formatJournalEvidenceBrief(topic, details, evidence),
+                'text/plain;charset=utf-8',
+                `medcon-${club}-evidence-brief.txt`
+            )
+        };
+    }
+
     async function findSourcesOnly(sectionId) {
         const topic = el('initialQuestion').value.trim();
         if (!topic) return;
@@ -54,10 +94,11 @@ export function setupJournalProgress(club) {
         try {
             const sources = await fetchJournalSources(topic, club);
             showJournalSources(sourceFallback, sources);
+            const brief = briefAction(topic, '', sources);
             if (sources.unavailable.length) {
-                message('Some sources are temporarily unavailable. You can review the links below or retry.', { retry });
+                message('Some sources are temporarily unavailable. You can review the links below or retry.', { retry, brief });
             } else {
-                message(sources.records.length ? 'Sources ready. Review the links below.' : 'No sources found. Edit the topic and try again.');
+                message(sources.records.length ? 'Sources ready. Review the links below.' : 'No sources found. Edit the topic and try again.', { brief });
             }
         } catch {
             message('The literature service is unavailable. Your topic is still available.', { retry });
@@ -67,7 +108,7 @@ export function setupJournalProgress(club) {
         }
     }
 
-    function reportFailed(text, evidence) {
+    function reportFailed(text, evidence, topic, details) {
         step('refine');
         el('step2').classList.remove('hidden');
         if (evidence.records.length || evidence.unavailable.length) showJournalSources(sourceFallback, evidence);
@@ -75,11 +116,12 @@ export function setupJournalProgress(club) {
             retry: { label: 'Retry report', run: () => el('refinementForm').requestSubmit() },
             sources: evidence.records.length
                 ? { label: 'View retrieved sources', run: () => sourceFallback.focus() }
-                : { label: 'Find sources only', run: () => findSourcesOnly('step2') }
+                : { label: 'Find sources only', run: () => findSourcesOnly('step2') },
+            brief: briefAction(topic, details, evidence)
         });
     }
 
-    return { step, message, start, finish, findSourcesOnly, reportFailed };
+    return { step, message, start, finish, loadReportEvidence, clearReportEvidence, findSourcesOnly, reportFailed };
 }
 
 export function renderRefinementQuestions(container, questions) {
@@ -233,6 +275,34 @@ export function journalExportCitations(text, records) {
         const citation = pageCitation(records, id.toUpperCase(), Number(number));
         return citation ? `[${citation.label}](<${citation.url}>)` : '[JTS page citation unverified]';
     });
+}
+
+export function formatJournalEvidenceBrief(topic, details, { records, unavailable }) {
+    const includedAbstracts = new Set(records.filter(record => record.abstract).slice(0, 5));
+    const sections = [
+        'MedCon Journal Club — Evidence brief',
+        'Source material for educational discussion. This file contains retrieved material and discussion prompts. Verify clinical conclusions in the original sources.',
+        `Topic\n${topic}`,
+        details ? `Scope\n${details}` : '',
+        unavailable.length ? `Sources temporarily unavailable\n${unavailable.join(', ')}` : '',
+        'Retrieved evidence'
+    ];
+    for (const record of records) {
+        const source = [`[${record.id}] ${record.title}`, [record.journal, record.year].filter(Boolean).join(' · '), record.url];
+        if (includedAbstracts.has(record)) source.push(`PubMed abstract as retrieved\n${record.abstract}`);
+        if (record.indexOnly) source.push('Official link for further reading. This lookup contains the link only.');
+        for (const page of record.pages ?? []) {
+            const link = pageCitation(records, record.id, page.number);
+            if (link) source.push(`JTS PDF page ${page.number}\n${link.url}\n${page.text}`);
+        }
+        sections.push(source.filter(Boolean).join('\n'));
+    }
+    sections.push(
+        'Discussion prompts\n1. Which finding could change practice, and how strong is the evidence?\n' +
+        '2. Where do study design, bias, precision, and patient selection limit the conclusion?\n' +
+        '3. Which findings or guideline recommendations apply to this setting, and where would you be extrapolating?'
+    );
+    return sections.filter(Boolean).join('\n\n') + '\n';
 }
 
 export function showJournalSources(container, evidence) {

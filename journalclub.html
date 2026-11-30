@@ -330,6 +330,7 @@
         <div id="journalRecovery" class="mb-4 hidden flex-wrap gap-2">
             <button type="button" id="retryJournalRequest" class="min-h-11 rounded-lg bg-indigo-700 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400" hidden></button>
             <button type="button" id="recoverJournalSources" class="min-h-11 rounded-lg border border-slate-500 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400" hidden></button>
+            <button type="button" id="downloadJournalEvidence" class="min-h-11 rounded-lg border border-slate-500 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400" hidden></button>
         </div>
 
         <!-- STEP 1: Initial Topic -->
@@ -482,7 +483,7 @@
     <!-- Main Logic -->
     <script type="module">
         import { setupSharing } from './js/sharing.js';
-        import { callGeminiText, callJournalReport, fetchJournalSources, synthesizeSpeech } from './js/api.js';
+        import { callGeminiText, callJournalReport, synthesizeSpeech } from './js/api.js';
         import { setupJournalProgress, renderRefinementQuestions, makeReportPrompt, makeFollowUpPrompt, journalMarkdown, showJournalSources } from './js/journal.js';
 
         // DOM Elements
@@ -562,6 +563,7 @@
         
         // Back to Step 1 (From Refinement)
         el('btnBackToStep1').addEventListener('click', () => {
+            progress.clearReportEvidence();
             el('step2').classList.add('hidden');
             el('step1').classList.remove('hidden');
             sourceFallback.classList.add('hidden');
@@ -645,16 +647,15 @@
 
             sourceFallback.classList.add('hidden');
             progress.step('report');
-            progress.start('Looking up published sources for the report…');
             el('step2').classList.add('hidden');
             evidence = { records: [], unavailable: [] };
 
             try {
-                evidence = await fetchJournalSources(topic, 'general');
+                evidence = await progress.loadReportEvidence(topic, details);
                 if (!evidence.records.some(record => record.abstract)) {
                     progress.reportFailed(evidence.unavailable.includes('PubMed')
                         ? 'PubMed is temporarily unavailable. You can retry with the same topic and scope.'
-                        : 'No matching abstracts were found. You can edit the topic or retry with the same scope.', evidence);
+                        : 'No matching abstracts were found. You can edit the topic or retry with the same scope.', evidence, topic, details);
                     return;
                 }
                 progress.start('Writing the report from the retrieved evidence…');
@@ -828,7 +829,7 @@
                 const message = error.status === 429
                     ? 'Gemini has reached its request limit. Your work is still available while you wait to retry.'
                     : 'The report could not be generated. Your topic and scope are still available.';
-                progress.reportFailed(message, evidence);
+                progress.reportFailed(message, evidence, topic, details);
             } finally {
                 progress.finish();
             }

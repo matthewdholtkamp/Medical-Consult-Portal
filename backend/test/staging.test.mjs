@@ -6,7 +6,7 @@ import { handleApi, modelLimits } from '../api.mjs';
 import { reserveQuota } from '../quota.mjs';
 import { stagingServer } from '../stage.mjs';
 import { fixtureFetch } from './fixtures.mjs';
-import { journalExportCitations, makeFollowUpPrompt, makeReportPrompt } from '../../js/journal.js';
+import { formatJournalEvidenceBrief, journalExportCitations, makeFollowUpPrompt, makeReportPrompt } from '../../js/journal.js';
 
 const sample = {
     task: 'consult', contents: [{ role: 'user', parts: [{ text: 'Fictional testing only' }] }]
@@ -166,6 +166,27 @@ test('reports and follow-ups carry extracted JTS PDF pages and preserve journal 
         journalExportCitations('Verified [JTS:1:p5]. Fabricated [JTS:1:p99].', records),
         'Verified [JTS PDF page 5](<https://jts.health.mil/assets/docs/cpgs/test.pdf#page=5>). Fabricated [JTS page citation unverified].'
     );
+});
+
+test('the offline evidence brief preserves retrieved text, source links and verified JTS page references', () => {
+    const records = [{
+        id: 'PMID:12345678', title: 'Research fixture', journal: 'Test Journal', year: '2025',
+        abstract: 'Retrieved study abstract.', url: 'https://pubmed.ncbi.nlm.nih.gov/12345678/'
+    }, {
+        id: 'JTS:1', title: 'Guideline fixture', url: 'https://jts.health.mil/assets/docs/cpgs/test.pdf',
+        pages: [{ number: 5, text: 'Retrieved text from PDF page five.' }]
+    }, {
+        id: 'JTS:index', title: 'Guidelines directory', url: 'https://jts.health.mil/index.cfm/CPGs/cpgs', indexOnly: true
+    }];
+    const brief = formatJournalEvidenceBrief('Public training question', 'Eligibility and follow-up', {
+        records, unavailable: ['PubMed page lookup']
+    });
+    assert.match(brief, /Topic\nPublic training question\n\nScope\nEligibility and follow-up/);
+    assert.match(brief, /Sources temporarily unavailable\nPubMed page lookup/);
+    assert.match(brief, /PubMed abstract as retrieved\nRetrieved study abstract\./);
+    assert.match(brief, /JTS PDF page 5\nhttps:\/\/jts.health.mil\/assets\/docs\/cpgs\/test.pdf#page=5\nRetrieved text from PDF page five\./);
+    assert.match(brief, /Guidelines directory[\s\S]*This lookup contains the link only/);
+    assert.match(brief, /Discussion prompts/);
 });
 
 test('guideline PDF requests stay inside the official directory and accept only bounded PDF responses', async () => {
