@@ -641,9 +641,10 @@
         refineForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             const topic = el('initialQuestion').value.trim();
-            const details = Array.from(dynamicInputs.querySelectorAll('input'))
-                .filter(input => input.value.trim())
+            const answers = Array.from(dynamicInputs.querySelectorAll('input')).filter(input => input.value.trim());
+            const details = answers
                 .map(input => `${input.previousElementSibling.textContent} ${input.value}`).join('\n');
+            const searchScope = answers.map(input => input.value.trim()).join('\n');
 
             sourceFallback.classList.add('hidden');
             progress.step('report');
@@ -651,7 +652,7 @@
             evidence = { records: [], unavailable: [] };
 
             try {
-                evidence = await progress.loadReportEvidence(topic, details);
+                evidence = await progress.loadReportEvidence(topic, details, searchScope);
                 if (!evidence.records.some(record => record.abstract)) {
                     progress.reportFailed(evidence.unavailable.includes('PubMed')
                         ? 'PubMed is temporarily unavailable. You can retry with the same topic and scope.'

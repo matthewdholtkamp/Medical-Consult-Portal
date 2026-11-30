@@ -42,11 +42,16 @@ function queryVariants(fields) {
 
 function requestedTrials(topic, scope) {
     const found = new Set();
-    for (const line of [topic, ...scope.split('\n')]) {
+    for (const [index, line] of [topic, ...scope.split('\n')].entries()) {
         for (const match of line.matchAll(/\b[A-Z][A-Z0-9]{2,}(?:-[A-Z][A-Z0-9]{1,})*\b/g)) {
             const name = match[0];
-            if (!genericTrialNames.has(name) && (/[-\d]/.test(name) ||
-                /\b(?:trial|study|focus on|primary|original)\b/i.test(line))) found.add(name.toLowerCase());
+            const before = line.slice(0, match.index);
+            const after = line.slice(match.index + name.length);
+            const namedInScope = /\b(?:focus on|prioritize|from|named|called)\s+(?:the\s+)?$/i.test(before) ||
+                /^\s+(?:(?:primary|main|randomized|original)\s+)*(?:trial|study|primary endpoint)\b/i.test(after);
+            if (!genericTrialNames.has(name) && (namedInScope || index === 0 && /[-\d]/.test(name))) {
+                found.add(name.toLowerCase());
+            }
         }
     }
     return [...found].slice(0, 2);
@@ -57,7 +62,8 @@ function rankAbstracts(records, trials, terms) {
     const score = record => {
         const content = `${record.title} ${record.abstract}`.toLowerCase();
         const named = trials.some(trial => new RegExp(`\\b${trial}\\b`, 'i').test(content));
-        const primary = randomizedTrial.test(record.abstract) || record.types?.some(type => randomizedTrial.test(type));
+        const primary = randomizedTrial.test(record.abstract) ||
+            (record.types ?? []).some(type => randomizedTrial.test(type));
         const enrolled = /\bwe randomly assigned\b/i.test(record.abstract);
         const secondary = secondaryStudy.test(record.title) ||
             /\b(?:this|a|an) (?:pre[ -]?specified |post[ -]?hoc )?(?:secondary|subgroup) analys[ei]s\b/i.test(record.abstract);
@@ -169,12 +175,17 @@ async function getIndexedAbstracts(terms, trials, fetcher) {
         // Europe PMC can return PubMed-indexed abstracts directly, without a second fetch.
         const signal = AbortSignal.timeout(10_000);
         const variants = queryVariants(terms.map(term => `TITLE_ABS:"${term}"`));
-        if (trials.length) variants.unshift(`(${trials.map(trial => `TITLE_ABS:"${trial}"`).join(' OR ')}) AND PUB_TYPE:"randomized controlled trial"`);
-        for (const variant of variants) {
+        if (trials.length) {
+            const titleTerms = terms.filter(term => !trials.includes(term)).slice(0, 2);
+            variants.unshift(`(${trials.map(trial => `TITLE_ABS:"${trial}"`).join(' OR ')}) AND ` +
+                ['PUB_TYPE:"randomized controlled trial"', ...titleTerms.map(term => `TITLE:"${term}"`)].join(' AND '));
+        }
+        for (const [index, variant] of variants.entries()) {
+            const namedSearch = trials.length && index === 0;
             const url = new URL(europePmcSearch);
             url.search = new URLSearchParams({
                 query: `SRC:MED AND HAS_ABSTRACT:y AND (${variant}) AND NOT (PUB_TYPE:"retracted publication" OR PUB_TYPE:"retraction of publication")`,
-                format: 'json', resultType: 'core', pageSize: '12'
+                format: 'json', resultType: 'core', pageSize: namedSearch ? '24' : '12'
             });
             const response = await fetcher(url, { signal });
             if (!response.ok) throw new Error('Europe PMC unavailable');

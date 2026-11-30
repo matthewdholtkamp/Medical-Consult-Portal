@@ -234,6 +234,30 @@ test('a named primary trial and the title-matched JTS guideline lead their resul
     assert.equal(records.find(record => record.guidelinePdf).publicationDate, '10 June 2025');
 });
 
+test('Europe PMC searches the named trial with topic title terms and enough results to rank primary studies', async () => {
+    const response = await handleApi(post('/api/journal/sources', {
+        club: 'general', topic: 'therapy kidney disease',
+        scope: 'Compare criteria from ICU and other settings. Focus on the EXAMPLE2 trial.'
+    }), { fetcher: async input => {
+        const url = new URL(input);
+        if (url.hostname === 'eutils.ncbi.nlm.nih.gov') {
+            assert.match(url.searchParams.get('term'), /"example2"\[tiab\]/);
+            assert.doesNotMatch(url.searchParams.get('term'), /"icu"\[tiab\]/);
+            return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+        }
+        assert.equal(url.hostname, 'www.ebi.ac.uk');
+        assert.match(url.searchParams.get('query'), /TITLE_ABS:"example2".*TITLE:"therapy".*TITLE:"kidney"/);
+        assert.equal(url.searchParams.get('pageSize'), '24');
+        return Response.json({ hitCount: 2, resultList: { result: [
+            { pmid: '98765431', source: 'MED', title: 'An EXAMPLE2 secondary analysis', abstractText: 'Supplementary outcome analysis.' },
+            { pmid: '98765432', source: 'MED', title: 'Therapy for kidney disease', abstractText: 'In EXAMPLE2, we randomly assigned participants.' }
+        ] } });
+    } });
+    const { records } = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(records[0].id, 'PMID:98765432');
+});
+
 test('guideline PDF requests stay inside the official directory and accept only bounded PDF responses', async () => {
     const request = path => new Request('http://localhost/api/journal/guideline?' + new URLSearchParams({ path }));
     const invalidPaths = ['https://example.test/test.pdf', '/assets/docs/private/test.pdf',

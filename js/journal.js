@@ -53,13 +53,13 @@ export function setupJournalProgress(club) {
         reportSnapshot = undefined;
     }
 
-    async function loadReportEvidence(topic, details) {
+    async function loadReportEvidence(topic, details, searchScope) {
         if (reportSnapshot?.topic === topic && reportSnapshot.details === details) {
             return reportSnapshot.evidence;
         }
         reportSnapshot = undefined;
         start('Looking up published sources for the report…');
-        const evidence = await fetchJournalSources(topic, club, details);
+        const evidence = await fetchJournalSources(topic, club, searchScope);
         if (club === 'military' && evidence.records.some(record => record.guidelinePdf)) {
             start('Reading the matched JTS guideline PDFs…');
             evidence.records = await readJtsGuidelines(evidence.records, topic, details);
@@ -246,7 +246,8 @@ function pageSentences(page) {
     const text = normalizeExcerpt(page.text).replace(
         /^.{0,170}?Guideline Only\s*\/\s*Not a Substitute for Clinical Judgment\s+\d+\s*/i, ''
     ).replace(/^(?:[A-Z]\s+){5,}[A-Z]\s+/, '');
-    return text.split(/(?<=[.!?])\s+|[•]/).map(sentence => sentence.trim());
+    return text.split(/(?<=[.!?])\s+|[•]/).map(sentence => sentence.trim()
+        .replace(/^(?:[A-Z]\s+){5,}[A-Z]\s+/, ''));
 }
 
 function fallbackGuidelineExcerpt(record, scope) {
