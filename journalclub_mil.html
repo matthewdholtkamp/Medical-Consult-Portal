@@ -478,7 +478,7 @@
     <script type="module">
         import { setupSharing } from './js/sharing.js';
         import { callGeminiText, callJournalReport, synthesizeSpeech } from './js/api.js';
-        import { setupJournalProgress, renderRefinementQuestions, makeReportPrompt, makeFollowUpPrompt, journalMarkdown, journalExportCitations, showJournalSources } from './js/journal.js';
+        import { setupJournalProgress, renderRefinementQuestions, makeReportPrompt, makeFollowUpPrompt, groundJournalClaims, journalMarkdown, journalExportCitations, showJournalSources } from './js/journal.js';
 
         // DOM Elements
         const el = id => document.getElementById(id);
@@ -654,7 +654,7 @@
                 }
                 progress.start('Writing the report from the retrieved evidence…');
                 const mainPrompt = makeReportPrompt(topic, details, evidence.records, true);
-                const rawText = await callJournalReport(mainPrompt);
+                const rawText = groundJournalClaims(await callJournalReport(mainPrompt), evidence.records, `${topic} ${details}`, true);
 
                 // Hide thinking container
                 el('thinkingContainer').classList.add('hidden');
@@ -974,7 +974,8 @@
             const prompt = makeFollowUpPrompt(q, storedContext, evidence.records);
             try {
                 const answer = await callGeminiText('', prompt, { maxOutputTokens: 3000 });
-                container.innerHTML = journalMarkdown(stripLatex(answer), evidence.records);
+                const grounded = groundJournalClaims(answer, evidence.records, q, true);
+                container.innerHTML = journalMarkdown(stripLatex(grounded), evidence.records);
             } catch (err) {
                 container.textContent = err.message;
             }

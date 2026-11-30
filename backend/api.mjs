@@ -280,11 +280,12 @@ export async function handleApi(request, { apiKey, takeQuota, fetcher = fetch })
     if (!data || typeof data !== 'object' || Array.isArray(data)) return reject(400, 'The request is invalid.');
     if (url.pathname === '/api/journal/sources') {
         if (typeof data.topic !== 'string' || !data.topic.trim() || data.topic.length > 300 ||
+            (data.scope !== undefined && (typeof data.scope !== 'string' || data.scope.length > 8000)) ||
             !['general', 'military'].includes(data.club)) {
             return reject(400, 'Enter a public research topic of 300 characters or fewer.');
         }
         try {
-            return json(await findJournalSources(data.topic, data.club, fetcher));
+            return json(await findJournalSources(data.topic, data.club, fetcher, data.scope));
         } catch {
             return reject(503, 'The literature services are temporarily unavailable. Please try again.', { 'Retry-After': '5' });
         }

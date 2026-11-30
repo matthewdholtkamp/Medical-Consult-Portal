@@ -67,8 +67,8 @@ export async function synthesizeSpeech(text) {
     return audio;
 }
 
-export function fetchJournalSources(topic, club) {
-    return request('journal/sources', { topic, club }, 45_000);
+export function fetchJournalSources(topic, club, scope) {
+    return request('journal/sources', { topic, club, scope }, 45_000);
 }
 
 const htmlEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };

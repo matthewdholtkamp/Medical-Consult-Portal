@@ -4,6 +4,9 @@ const jtsIndex = 'https://jts.health.mil/index.cfm/CPGs/cpgs';
 const retryablePubMedStatuses = new Set([408, 429, 500, 502, 503, 504]);
 const retractionTypes = /^(retracted publication|retraction of publication)$/i;
 const genericJtsTerms = new Set('care guideline guidelines injury management medical medicine military monitoring operational prevention protocol protocols treatment'.split(' '));
+const genericTrialNames = new Set('ASPECTS BP CPG CPGS CKD CT ICU HR JTS K9 MRI PDF PICO PMID RCT RCTS RR TBSA TXA UK US USA'.split(' '));
+const secondaryStudy = /\b(baseline characteristics|protocol|study design|rationale and design|subgroup|subanalys[ei]s|substudy|post[ -]hoc|secondary (?:analysis|analyses|outcomes?)|[1-9][ -]year outcomes|cost[ -]effectiveness|meta[ -]analysis|systematic review)\b/i;
+const randomizedTrial = /\brandomi[sz]ed controlled trial\b|\brandomly assigned\b/i;
 const stopWords = new Set(
     'a an and are as at based by can club comparing compared does for from how in is it journal literature of on or outcomes published review studies study than that the their to trial trials use using versus vs was what when which with would'.split(' ')
 );
@@ -35,6 +38,37 @@ function queryVariants(fields) {
         fields.length > 3 ? fields.slice(0, 2).join(' AND ') + ` AND (${fields.slice(2).join(' OR ')})` : fields.join(' AND '),
         fields.slice(0, 2).join(' AND ')
     ])];
+}
+
+function requestedTrials(topic, scope) {
+    const found = new Set();
+    for (const line of [topic, ...scope.split('\n')]) {
+        for (const match of line.matchAll(/\b[A-Z][A-Z0-9]{2,}(?:-[A-Z][A-Z0-9]{1,})*\b/g)) {
+            const name = match[0];
+            if (!genericTrialNames.has(name) && (/[-\d]/.test(name) ||
+                /\b(?:trial|study|focus on|primary|original)\b/i.test(line))) found.add(name.toLowerCase());
+        }
+    }
+    return [...found].slice(0, 2);
+}
+
+function rankAbstracts(records, trials, terms) {
+    if (!trials.length) return records.slice(0, 10);
+    const score = record => {
+        const content = `${record.title} ${record.abstract}`.toLowerCase();
+        const named = trials.some(trial => new RegExp(`\\b${trial}\\b`, 'i').test(content));
+        const primary = randomizedTrial.test(record.abstract) || record.types?.some(type => randomizedTrial.test(type));
+        const enrolled = /\bwe randomly assigned\b/i.test(record.abstract);
+        const secondary = secondaryStudy.test(record.title) ||
+            /\b(?:this|a|an) (?:pre[ -]?specified |post[ -]?hoc )?(?:secondary|subgroup) analys[ei]s\b/i.test(record.abstract);
+        const topic = terms.filter(term => !trials.includes(term));
+        const title = new Set(topicTerms(record.title));
+        const context = topic.reduce((total, term) => total +
+            (title.has(term) ? 1.5 : Number(new RegExp(`\\b${term}\\b`, 'i').test(content)) * 0.5), 0);
+        return Number(named) * 5 + Number(primary) * 2 + Number(enrolled) * 2 - Number(secondary) * 10 + context;
+    };
+    return records.map(record => ({ record, score: score(record) })).sort((a, b) => b.score - a.score)
+        .slice(0, 10).map(({ record }) => record);
 }
 
 function retryDelay(header) {
@@ -94,6 +128,7 @@ function pubMedRecords(xml) {
             title,
             year: read(pubDate, 'Year') || read(pubDate, 'MedlineDate').match(/\b\d{4}\b/)?.[0] || '',
             journal: read(journal, 'Title'),
+            types: [...article.matchAll(/<PublicationType(?:\s[^>]*)?>([^<]+)<\/PublicationType>/g)].map(part => part[1]),
             abstract: abstract.slice(0, 3800),
             url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`
         });
@@ -101,36 +136,40 @@ function pubMedRecords(xml) {
     return records;
 }
 
-async function getPubMed(terms, fetcher) {
+async function getPubMed(terms, trials, fetcher) {
     const deadline = Date.now() + 16_000;
     const ids = new Set();
-    for (const variant of queryVariants(terms.map(term => `${term}[Title/Abstract]`))) {
+    const queries = queryVariants(terms.map(term => `${term}[Title/Abstract]`));
+    if (trials.length) queries.unshift(`(${trials.map(trial => `"${trial}"[tiab]`).join(' OR ')}) AND randomized controlled trial[pt]`);
+    for (const [index, variant] of queries.entries()) {
+        const trialSearch = trials.length && index === 0;
         const search = await pubMedRequest('esearch.fcgi', {
             term: `(${variant}) NOT (retracted publication[pt] OR retraction of publication[pt])`,
-            retmode: 'json', retmax: '12', sort: 'relevance'
+            retmode: 'json', retmax: trialSearch ? '10' : '12', sort: 'relevance'
         }, fetcher, deadline);
         const { esearchresult } = await search.json();
         if (!Array.isArray(esearchresult?.idlist)) throw new Error('Invalid PubMed search result');
         for (const id of esearchresult.idlist) if (/^\d{1,12}$/.test(id)) ids.add(id);
-        if (ids.size >= 7) break;
+        if (!trialSearch && ids.size >= 7) break;
     }
     if (!ids.size) return [];
     const response = await pubMedRequest('efetch.fcgi', {
-        id: [...ids].slice(0, 12).join(','), rettype: 'abstract', retmode: 'xml'
+        id: [...ids].slice(0, trials.length ? 17 : 12).join(','), rettype: 'abstract', retmode: 'xml'
     }, fetcher, deadline);
     const xml = await response.text();
     if (!/<PubmedArticleSet\b/i.test(xml)) throw new Error('Invalid PubMed abstract result');
-    return pubMedRecords(xml).slice(0, 10);
+    return rankAbstracts(pubMedRecords(xml), trials, terms);
 }
 
-async function getIndexedAbstracts(terms, fetcher) {
+async function getIndexedAbstracts(terms, trials, fetcher) {
     if (!terms.length) return [];
     try {
-        return await getPubMed(terms, fetcher);
+        return await getPubMed(terms, trials, fetcher);
     } catch {
         // Europe PMC can return PubMed-indexed abstracts directly, without a second fetch.
         const signal = AbortSignal.timeout(10_000);
         const variants = queryVariants(terms.map(term => `TITLE_ABS:"${term}"`));
+        if (trials.length) variants.unshift(`(${trials.map(trial => `TITLE_ABS:"${trial}"`).join(' OR ')}) AND PUB_TYPE:"randomized controlled trial"`);
         for (const variant of variants) {
             const url = new URL(europePmcSearch);
             url.search = new URLSearchParams({
@@ -154,11 +193,12 @@ async function getIndexedAbstracts(terms, fetcher) {
                     title,
                     year: cleanText(article.pubYear),
                     journal: cleanText(article.journalInfo?.journal?.title),
+                    types: article.pubTypeList?.pubType,
                     abstract: abstract.slice(0, 3800),
                     url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`
                 });
             }
-            if (records.size) return [...records.values()].slice(0, 10);
+            if (records.size) return rankAbstracts([...records.values()], trials, terms);
             if (hitCount > 0 && !articles.length) throw new Error('Incomplete Europe PMC search result');
         }
         return [];
@@ -191,14 +231,15 @@ async function getJtsIndex(fetcher) {
     throw new Error('JTS index unavailable');
 }
 
-async function getJts(terms, fetcher) {
+async function getJts(topic, terms, fetcher) {
     const html = (await getJtsIndex(fetcher))
         .replace(/<b>\s*(?:HOSTED GUIDELINES|FORMS|INFOGRAPHICS)\s*<\/b>\s*<ul\b[^>]*>[\s\S]*?<\/ul>/gi, '');
     const anchors = terms.filter(term => !genericJtsTerms.has(term));
     const animalTerm = /\b(?:k9|mwd|canine|dogs?)\b/i;
     const animalTopic = terms.some(term => animalTerm.test(term));
+    const topicWords = topic.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ');
     const entries = new Map();
-    for (const match of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    for (const match of html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>(?:\s*,?\s*(\d{1,2}\s+[a-z]{3,9}\s+(20\d{2})))?/gi)) {
         const title = cleanText(match[2]);
         if (!title || /^(pdf|download|here|view|english)\b/i.test(title)) continue;
         let link;
@@ -214,19 +255,27 @@ async function getJts(terms, fetcher) {
         const titleWords = new Set(topicTerms(title));
         const filenames = new Set(topicTerms(filename));
         const hits = anchors.filter(term => titleWords.has(term) || filenames.has(term));
-        const score = hits.reduce((sum, term) => sum + (titleWords.has(term) ? 2 : 1), 0);
-        if (score && !entries.has(link.href)) entries.set(link.href, { title, url: link.href, score });
+        const matchesOpening = anchors[0] && (titleWords.has(anchors[0]) || filenames.has(anchors[0]));
+        const titlePhrase = title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+        const exactTopicTitle = titlePhrase.includes(' ') && ` ${topicWords} `.includes(` ${titlePhrase} `);
+        const score = hits.reduce((sum, term) => sum + (titleWords.has(term) ? 2 : 1), 0) +
+            (matchesOpening ? 4 : 0) + (exactTopicTitle ? 8 : 0);
+        if (score && (!entries.has(link.href) || match[3])) {
+            entries.set(link.href, { title, url: link.href, score, publicationDate: match[3], year: match[4] });
+        }
     }
     const ranked = [...entries.values()].sort((a, b) => b.score - a.score).slice(0, 3)
-        .map(({ title, url }, index) => ({ id: `JTS:${index + 1}`, title, url, indexOnly: true, guidelinePdf: true }));
+        .map(({ title, url, publicationDate, year }, index) => ({
+            id: `JTS:${index + 1}`, title, url, publicationDate, year, indexOnly: true, guidelinePdf: true
+        }));
     return ranked.length ? ranked : [jtsIndexRecord];
 }
 
-export async function findJournalSources(topic, club, fetcher = fetch) {
+export async function findJournalSources(topic, club, fetcher = fetch, scope = '') {
     const terms = topicTerms(topic);
     const [pubmed, jts] = await Promise.allSettled([
-        getIndexedAbstracts(terms, fetcher),
-        club === 'military' ? getJts(terms.filter(term => !['military', 'operational', 'guideline', 'guidelines'].includes(term)), fetcher)
+        getIndexedAbstracts(terms, requestedTrials(topic, scope), fetcher),
+        club === 'military' ? getJts(topic, terms, fetcher)
             : Promise.resolve([])
     ]);
     if (pubmed.status === 'rejected' && (jts.status === 'rejected' || !jts.value.length)) {

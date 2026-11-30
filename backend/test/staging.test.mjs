@@ -6,7 +6,7 @@ import { handleApi, modelLimits } from '../api.mjs';
 import { reserveQuota } from '../quota.mjs';
 import { stagingServer } from '../stage.mjs';
 import { fixtureFetch } from './fixtures.mjs';
-import { formatJournalEvidenceBrief, journalExportCitations, makeFollowUpPrompt, makeReportPrompt } from '../../js/journal.js';
+import { formatJournalEvidenceBrief, groundJournalClaims, journalExportCitations, makeFollowUpPrompt, makeReportPrompt } from '../../js/journal.js';
 
 const sample = {
     task: 'consult', contents: [{ role: 'user', parts: [{ text: 'Fictional testing only' }] }]
@@ -187,6 +187,51 @@ test('the offline evidence brief preserves retrieved text, source links and veri
     assert.match(brief, /JTS PDF page 5\nhttps:\/\/jts.health.mil\/assets\/docs\/cpgs\/test.pdf#page=5\nRetrieved text from PDF page five\./);
     assert.match(brief, /Guidelines directory[\s\S]*This lookup contains the link only/);
     assert.match(brief, /Discussion prompts/);
+});
+
+test('guideline grounding preserves exact qualifiers and dates and replaces unsupported page claims', () => {
+    const records = [{ id: 'JTS:1', title: 'Official guideline', publicationDate: '17 Feb 2026',
+        pages: [{ number: 9, text: 'Continuous temperature monitoring is preferred when clinically feasible.' }] }];
+    const draft = [
+        '|||SECTION_SUMMARY|||', 'JTS (2023) mandates continuous monitoring. [JTS:1:p9]',
+        '> "Continuous temperature monitoring is preferred" [JTS:1:p9]',
+        '> "Continuous temperature monitoring is mandatory." [JTS:1:p9]',
+        'Wrong page [JTS:1:p99]', '|||SECTION_PLAN|||', 'What limits generalizability?'
+    ].join('\n');
+    const grounded = groundJournalClaims(draft, records, 'monitoring', true);
+    assert.match(grounded, /“Continuous temperature monitoring is preferred when clinically feasible\.” \[JTS:1:p9\]/);
+    assert.match(grounded, /Official guideline \(17 Feb 2026\)/);
+    assert.match(grounded, /What limits generalizability\?/);
+    assert.match(grounded, /Facilitator questions/);
+    assert.doesNotMatch(grounded, /critical|mandates|mandatory|2023|p99/);
+    assert.match(groundJournalClaims('JTS (2023) mandates monitoring.', records, 'monitoring', true),
+        /Verified guideline excerpt[\s\S]*preferred when clinically feasible/);
+});
+
+test('a named primary trial and the title-matched JTS guideline lead their results', async () => {
+    const idList = Response.json({ esearchresult: { idlist: ['98765431', '98765432'] } });
+    let sawTrialQuery = false;
+    const response = await handleApi(post('/api/journal/sources', {
+        club: 'military', topic: 'burn care resuscitation thermal injury', scope: 'Focus on the EXAMPLE2 primary trial.'
+    }), { fetcher: async input => {
+        const url = new URL(input);
+        if (url.hostname === 'jts.health.mil') return new Response(`
+            <a href="/assets/docs/cpgs/Damage_Control_Resuscitation.pdf">Damage Control Resuscitation</a>, 03 Feb 2025
+            <a href="/assets/docs/cpgs/Burn_Care.pdf">Burn Care</a>, 10 June 2025`);
+        if (url.pathname.endsWith('esearch.fcgi')) {
+            if (url.searchParams.get('term').includes('"example2"[tiab]')) sawTrialQuery = true;
+            return idList.clone();
+        }
+        return new Response(`<PubmedArticleSet>
+          <PubmedArticle><PMID>98765431</PMID><ArticleTitle>Resuscitation in thermal injury: An EXAMPLE2 subanalysis</ArticleTitle><AbstractText>This was a randomized controlled trial involving burn care resuscitation and thermal injury.</AbstractText></PubmedArticle>
+          <PubmedArticle><PMID>98765432</PMID><ArticleTitle>Primary outcomes in the intervention trial</ArticleTitle><AbstractText>In the EXAMPLE2 trial, we randomly assigned eligible participants.</AbstractText></PubmedArticle>
+        </PubmedArticleSet>`);
+    } });
+    const { records } = await response.json();
+    assert.ok(sawTrialQuery);
+    assert.equal(records[0].id, 'PMID:98765432');
+    assert.equal(records.find(record => record.guidelinePdf).title, 'Burn Care');
+    assert.equal(records.find(record => record.guidelinePdf).publicationDate, '10 June 2025');
 });
 
 test('guideline PDF requests stay inside the official directory and accept only bounded PDF responses', async () => {
