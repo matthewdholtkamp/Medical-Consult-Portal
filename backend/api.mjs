@@ -47,7 +47,7 @@ async function getGuidelinePdf(path, fetcher) {
     const unavailable = () => reject(503, 'The JTS PDF is temporarily unavailable for reading.');
     try {
         const response = await fetcher(url, {
-            redirect: 'error', signal: AbortSignal.timeout(15_000),
+            redirect: 'manual', signal: AbortSignal.timeout(15_000),
             headers: { Accept: 'application/pdf' }
         });
         const length = Number(response.headers.get('content-length'));

@@ -181,11 +181,14 @@ test('guideline PDF requests stay inside the official directory and accept only 
     const pdf = '%PDF-test';
     const response = await handleApi(request(path), { fetcher: (url, options) => {
         assert.equal(url.href, 'https://jts.health.mil' + path);
-        assert.equal(options.redirect, 'error');
+        assert.equal(options.redirect, 'manual');
         return new Response(pdf, { headers: { 'Content-Type': 'application/pdf', 'Content-Length': String(pdf.length) } });
     } });
     assert.equal(response.status, 200);
     assert.equal(await response.text(), pdf);
+    assert.equal((await handleApi(request(path), { fetcher: () =>
+        Response.redirect('https://example.test/not-an-official-guideline.pdf')
+    })).status, 503);
     assert.equal((await handleApi(request(path), { fetcher: () => new Response('html', {
         headers: { 'Content-Type': 'text/html', 'Content-Length': '4' }
     }) })).status, 503);
