@@ -18,10 +18,10 @@ function scorePage(text, topicWords, scopeWords) {
     return score;
 }
 
-async function readPages(pdfjs, record, topicWords, scopeWords) {
+async function readPages(pdfjs, record, topicWords, scopeWords, downloadTimeout) {
     const endpoint = new URL('../api/journal/guideline', import.meta.url);
     endpoint.searchParams.set('path', new URL(record.url).pathname);
-    const response = await fetch(endpoint, { signal: AbortSignal.timeout(17_000) });
+    const response = await fetch(endpoint, { signal: AbortSignal.timeout(downloadTimeout) });
     if (!response.ok) throw new Error('Guideline PDF could not be downloaded');
     const data = new Uint8Array(await response.arrayBuffer());
     const loadingTask = pdfjs.getDocument({
@@ -62,7 +62,9 @@ export async function readJtsGuidelines(records, topic, scope) {
         pdfjs.GlobalWorkerOptions.workerSrc = pdfJsBuild + 'pdf.worker.min.mjs';
         const topicWords = searchWords(topic);
         const scopeWords = searchWords(scope);
-        const retrieved = await Promise.allSettled(candidates.map(record => readPages(pdfjs, record, topicWords, scopeWords)));
+        // Give the best-matched guideline more time to transfer without letting a secondary PDF delay the report.
+        const retrieved = await Promise.allSettled(candidates.map((record, index) =>
+            readPages(pdfjs, record, topicWords, scopeWords, index === 0 ? 75_000 : 17_000)));
         const pagesById = new Map(candidates.map((record, i) => [
             record.id, retrieved[i].status === 'fulfilled' ? retrieved[i].value : []
         ]));
