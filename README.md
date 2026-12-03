@@ -8,7 +8,7 @@ Use Node.js 24 or later. Supply an active Gemini API key in an owner-readable en
 
 ```sh
 node --env-file=/path/to/medcon-gemini.env backend/stage.mjs
-node --test backend/test/staging.test.mjs
+node --test backend/test/*.test.mjs
 ```
 
 Open `http://127.0.0.1:4178/`. `MEDCON_PORT` overrides the port. The tests use synthetic model responses and test records. Live tests should use fictional consult cases and public research topics.
@@ -27,6 +27,14 @@ Journal Club displays the full retrieved source list and uses up to five PubMed-
 
 Build the allowlisted static assets using `node backend/build-assets.mjs`. The Worker uses a SQLite Durable Object to keep a shared model request budget and a Worker-level Cloudflare Access policy to authenticate requests. Initialize it without a Gemini secret or a public route, configure Cloudflare Access to allow only the staging testers, then add the `GEMINI_API_KEY` Worker secret and enable the protected route. Check both an authenticated and an unauthenticated request before using the cloud environment.
 
-A push to main runs the route tests and a small live smoke test with the configured Actions Gemini secret. The GitHub Pages deployment also requires the approved Cloudflare portal origin as `MEDCON_PORTAL_ORIGIN`. Existing page paths forward to matching paths on the protected origin. Rotate the previous browser-published credentials after the approved cutover. Rotation should take place after confirming a replacement key and removing the old public assets.
+## Public release checks
+
+Pull requests and pushes to main run the staging tests and six Journal Club benchmarks without external requests. SELECT2, DAPA-CKD, and TRISS check primary trial ranking using saved PubMed and Europe PMC records. Hypothermia, Burn Care, and Pelvic Fracture Care check the leading JTS guideline, exact quotes from saved PDF excerpts, page links, and title-page dates.
+
+On main, passing checks deploy the GitHub Pages redirects using the configured Cloudflare Worker origin as `MEDCON_PORTAL_ORIGIN`. After Pages deploys, the workflow sends one short SELECT2 report request to the public Worker and checks for a Gemini response with the saved trial citation and a discussion. The workflow uses the Worker's existing Gemini credential. The Worker's normal model fallback applies. After a standalone Worker deployment, run the same check with:
+
+```sh
+MEDCON_PORTAL_ORIGIN=https://medcon-portal.mholtkamp.workers.dev node backend/smoke-live.mjs
+```
 
 The `vantage/` prototype has its own runtime and deployment instructions.

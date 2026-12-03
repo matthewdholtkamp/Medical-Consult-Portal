@@ -3,15 +3,15 @@ name: Verify and deploy MedCon
 on:
   push:
     branches: ["main"]
+  pull_request:
+    branches: ["main"]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: "pages"
+  group: medcon-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -24,33 +24,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test backend/test/staging.test.mjs
+      - name: Test staging routes and generation without Gemini
+        run: node --test backend/test/staging.test.mjs
+      - name: Check all six journal benchmarks against saved sources
+        run: node --test backend/test/journal-benchmarks.test.mjs
       - run: node backend/build-assets.mjs
       - name: Report Pages readiness
         if: vars.MEDCON_PORTAL_ORIGIN == ''
-        run: printf '%s\n' 'GitHub Pages is waiting for an authenticated portal origin.' >> "$GITHUB_STEP_SUMMARY"
-
-  smoke:
-    name: Live Gemini and literature smoke tests
-    needs: verify
-    if: github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Test the portal against the configured Gemini project
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.KEY_ADTMC }}
-        run: node backend/smoke-live.mjs
+        run: printf '%s\n' 'GitHub Pages is waiting for MEDCON_PORTAL_ORIGIN.' >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
-    needs: smoke
+    needs: verify
     if: github.ref == 'refs/heads/main' && vars.MEDCON_PORTAL_ORIGIN != ''
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -64,7 +53,7 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Prepare existing public URLs for the authenticated portal
+      - name: Prepare existing public URLs for the portal
         env:
           MEDCON_PORTAL_ORIGIN: ${{ vars.MEDCON_PORTAL_ORIGIN }}
         run: node backend/build-pages.mjs .medcon-pages
@@ -80,3 +69,18 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  smoke:
+    name: One live Journal Club Gemini test
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Generate one short report through the public Worker
+        env:
+          MEDCON_PORTAL_ORIGIN: ${{ vars.MEDCON_PORTAL_ORIGIN }}
+        run: node backend/smoke-live.mjs

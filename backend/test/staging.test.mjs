@@ -4,6 +4,7 @@ import { readdir } from 'node:fs/promises';
 import { test } from 'node:test';
 import { handleApi, modelLimits } from '../api.mjs';
 import { reserveQuota } from '../quota.mjs';
+import { smokeJournal } from '../smoke-live.mjs';
 import { stagingServer } from '../stage.mjs';
 import { fixtureFetch } from './fixtures.mjs';
 import { formatJournalEvidenceBrief, groundJournalClaims, journalExportCitations, makeFollowUpPrompt, makeReportPrompt } from '../../js/journal.js';
@@ -436,4 +437,25 @@ test('staging serves all public page routes and excludes archives and credential
     for (const path of ['/archive/Baseindex.html', '/backend/api.mjs', '/debug_key.html', '/js/config.js', '/.env']) {
         assert.equal((await fetch(base + path, { method: 'HEAD' })).status, 404, path);
     }
+});
+
+test('the post-deploy smoke makes one journal request through the staging gateway', async t => {
+    let requests = 0;
+    const server = stagingServer({
+        apiKey: 'unit-test-key',
+        fetcher: (input, { body }) => {
+            requests++;
+            assert.equal(new URL(input).hostname, 'generativelanguage.googleapis.com');
+            assert.match(JSON.parse(body).contents[0].parts[0].text, /\[PMID:36762865\]/);
+            const text = '|||SECTION_SUMMARY|||A randomized trial [PMID:36762865].\n' +
+                '|||SECTION_PLAN|||What limits applicability? Compare the trial population with the group under discussion.';
+            return Response.json({ candidates: [{ content: { parts: [{ text }] } }] });
+        }
+    });
+    t.after(() => server.close());
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    assert.match(await smokeJournal(origin), /^gemini-/);
+    assert.equal(requests, 1);
 });
