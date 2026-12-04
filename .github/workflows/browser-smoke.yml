@@ -1,0 +1,30 @@
+name: Run all four MedCon flows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: medcon-browser-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MEDCON_PORTAL_ORIGIN: ${{ vars.MEDCON_PORTAL_ORIGIN }}
+      MEDCON_ENTRY_URL: https://matthewdholtkamp.github.io/Medical-Consult-Portal/
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+        working-directory: backend/qa
+      - run: npx --no-install playwright install --with-deps chromium
+        working-directory: backend/qa
+      - run: npm run smoke
+        working-directory: backend/qa

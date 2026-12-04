@@ -25,3 +25,4 @@ write_*.py
 .medcon-assets/
 .medcon-pages/
 .wrangler/
+/backend/qa/node_modules/

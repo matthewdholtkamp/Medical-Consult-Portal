@@ -37,4 +37,15 @@ On main, passing checks deploy the GitHub Pages redirects using the configured C
 MEDCON_PORTAL_ORIGIN=https://medcon-portal.mholtkamp.workers.dev node backend/smoke-live.mjs
 ```
 
+For the full browser check, select **Run all four MedCon flows** in GitHub Actions and choose **Run workflow**. One signed-out browser generates a home answer, a fictional Neurology draft, a SELECT2 report, and a Burn Care report with a JTS PDF page link. The check runs only on demand and reports all four results in the same run. The portal applies its usual Gemini request limits.
+
+To run the same browser check against local staging:
+
+```sh
+npm ci --prefix backend/qa
+cd backend/qa
+npx playwright install chromium
+MEDCON_PORTAL_ORIGIN=http://127.0.0.1:4178 npm run smoke
+```
+
 The `vantage/` prototype has its own runtime and deployment instructions.

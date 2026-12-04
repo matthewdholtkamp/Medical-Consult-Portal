@@ -231,6 +231,39 @@ test('guideline grounding preserves exact qualifiers and dates and replaces unsu
         /Verified guideline excerpt[\s\S]*preferred when clinically feasible/);
 });
 
+test('the Military report separates verified guidance from setting-specific appraisal', () => {
+    const raw = [
+        '## Critical appraisal',
+        'The JTS mandates an unsupported protocol. **Evidence limits:** The excerpt contains no comparative outcome data.',
+        'The JTS mandates another unsupported protocol. **Applicability:** Equipment availability changes how feasible monitoring would be.',
+        'Applicability breaks down when transport capacity differs. The JTS mandates an unsupported intervention.',
+        '## What could change practice?',
+        'The evidence needs a comparable transfer population and relevant patient outcomes.'
+    ].join('\n');
+    const grounded = groundJournalClaims(raw, [], '', true);
+    assert.doesNotMatch(grounded, /mandates|unsupported protocol/);
+    assert.match(grounded, /\*\*Evidence limits:\*\* The excerpt contains no comparative outcome data\./);
+    assert.match(grounded, /\*\*Applicability:\*\* Equipment availability/);
+    assert.match(grounded, /Applicability breaks down when transport capacity differs\./);
+    assert.match(grounded, /## What could change practice\?/);
+    const prompt = makeReportPrompt('public teaching topic', 'transport setting', [], true);
+    assert.match(prompt, /### Guideline evidence/);
+    assert.match(prompt, /### Applicability and evidence limits/);
+    assert.match(prompt, /direct answer, explain its evidence/);
+    assert.doesNotMatch(makeReportPrompt('public teaching topic', '', [], false), /### Guideline evidence/);
+});
+
+test('a fallback excerpt excludes PDF list fragments and the repeated guideline title', () => {
+    const title = 'Example Guide to Monitoring and Transport';
+    const grounded = groundJournalClaims('', [{
+        id: 'JTS:1', title, publicationDate: '17 Feb 2026',
+        pages: [{ number: 3, text: title + '. Incomplete side column ▪ Disconnected list entry ' +
+            '▪ The document describes monitoring limits in the setting evaluated.' }]
+    }], 'example guide monitoring transport', true);
+    assert.match(grounded, /“The document describes monitoring limits in the setting evaluated\.” \[JTS:1:p3\]/);
+    assert.doesNotMatch(grounded, /“Example Guide|Incomplete side column|Disconnected list entry/);
+});
+
 test('a named primary trial and the title-matched JTS guideline lead their results', async () => {
     const idList = Response.json({ esearchresult: { idlist: ['98765431', '98765432'] } });
     let sawTrialQuery = false;

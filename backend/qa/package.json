@@ -1,0 +1,10 @@
+{
+  "name": "medcon-browser-qa",
+  "private": true,
+  "scripts": {
+    "smoke": "node four-flows.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}
