@@ -112,7 +112,20 @@ export function setupJournalProgress(club) {
         step('refine');
         el('step2').classList.remove('hidden');
         if (evidence.records.length || evidence.unavailable.length) showJournalSources(sourceFallback, evidence);
-        message(text, {
+        const hasEvidence = evidence.records.some(record => record.abstract || record.pages?.length);
+        if (hasEvidence) {
+            const preview = document.createElement('details');
+            preview.className = 'mt-4';
+            const summary = document.createElement('summary');
+            summary.className = 'cursor-pointer py-2 font-semibold text-orange-300 focus-visible:outline focus-visible:outline-2';
+            summary.textContent = 'Read evidence brief';
+            const content = document.createElement('div');
+            content.className = 'mt-2 whitespace-pre-wrap break-words text-sm text-slate-200';
+            content.textContent = formatJournalEvidenceBrief(topic, details, evidence);
+            preview.append(summary, content);
+            sourceFallback.append(preview);
+        }
+        message(hasEvidence ? `${text} The evidence brief is available below.` : text, {
             retry: { label: 'Retry report', run: () => el('refinementForm').requestSubmit() },
             sources: evidence.records.length
                 ? { label: 'View retrieved sources', run: () => sourceFallback.focus() }
@@ -384,7 +397,7 @@ export function formatJournalEvidenceBrief(topic, details, { records, unavailabl
     const includedAbstracts = new Set(records.filter(record => record.abstract).slice(0, 5));
     const sections = [
         'MedCon Journal Club — Evidence brief',
-        'Source material for educational discussion. This file contains retrieved material and discussion prompts. Verify clinical conclusions in the original sources.',
+        'Source material for educational discussion. This brief contains retrieved material and discussion prompts. Verify clinical conclusions in the original sources.',
         `Topic\n${topic}`,
         details ? `Scope\n${details}` : '',
         unavailable.length ? `Sources temporarily unavailable\n${unavailable.join(', ')}` : '',

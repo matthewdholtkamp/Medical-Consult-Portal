@@ -191,10 +191,12 @@ async function generate(data, apiKey, takeQuota, fetcher) {
     let failure = 503;
     let retryAfter;
     let previousModel;
+    const journalAttempts = data.format === 'journal-report' ? [] : undefined;
     const deadline = Date.now() + (data.task === 'speech' ? 115_000 : 75_000);
     for (const [model, timeout] of attemptsByTask[data.task]) {
-        if (model === previousModel) {
-            if (!transientStatuses.has(failure)) break;
+        if (model === previousModel && !transientStatuses.has(failure)) break;
+        if (model === previousModel || (previousModel && journalAttempts && transientStatuses.has(failure))) {
+            // Give a transient Gemini failure a moment to clear before the existing fallback.
             await new Promise(resolve => setTimeout(resolve, 500 + Math.random() * 300));
         }
         previousModel = model;
@@ -202,6 +204,7 @@ async function generate(data, apiKey, takeQuota, fetcher) {
         const allowance = await takeQuota(model, modelLimits[model]);
         if (!allowance.allowed) {
             failure = 429;
+            journalAttempts?.push({ model, outcome: 'local-quota' });
             retryAfter = allowance.retryAfter ? String(allowance.retryAfter) : undefined;
             continue;
         }
@@ -221,6 +224,7 @@ async function generate(data, apiKey, takeQuota, fetcher) {
             );
             if (!upstream.ok) {
                 failure = upstream.status;
+                journalAttempts?.push({ model, outcome: 'upstream-http', status: failure });
                 const retry = upstream.headers.get('Retry-After');
                 retryAfter = /^\d{1,6}$/.test(retry ?? '') ? retry : undefined;
                 await upstream.body?.cancel().catch(() => {});
@@ -236,6 +240,7 @@ async function generate(data, apiKey, takeQuota, fetcher) {
                 if (audio) return json({ audio, model });
             } else {
                 if (candidate?.finishReason === 'MAX_TOKENS') {
+                    journalAttempts?.push({ model, outcome: 'output-limit' });
                     failure = 422;
                     continue;
                 }
@@ -243,12 +248,14 @@ async function generate(data, apiKey, takeQuota, fetcher) {
                     .map(part => part.text).join('').trim();
                 if (text) {
                     if (hasDraftFormat(text, data)) return json({ text, model });
+                    journalAttempts?.push({ model, outcome: 'report-format' });
                     failure = 422;
                     continue;
                 }
                 if ((data.task === 'consult' || data.task === 'journal') &&
                     !result.promptFeedback?.blockReason &&
                     (!candidate?.finishReason || candidate.finishReason === 'STOP')) {
+                    journalAttempts?.push({ model, outcome: 'empty-result' });
                     failure = 422;
                     continue;
                 }
@@ -256,7 +263,16 @@ async function generate(data, apiKey, takeQuota, fetcher) {
             return reject(422, 'Gemini returned no usable output. Try rephrasing your request.');
         } catch (error) {
             failure = signal.aborted || error.name === 'TimeoutError' ? 504 : 502;
+            const outcome = failure === 504 ? 'timeout' : error instanceof SyntaxError ? 'invalid-json' : 'transport';
+            journalAttempts?.push({ model, outcome });
             retryAfter = undefined;
+        }
+    }
+    if (journalAttempts) {
+        // Keep prompts, response text, and credentials out of the failure log.
+        console.warn('Journal synthesis failed', { attempts: journalAttempts });
+        if (transientStatuses.has(failure) && failure !== 504) {
+            return reject(503, 'Gemini could not finish the report. Try again when synthesis is available.');
         }
     }
     return gatewayError(failure, retryAfter);

@@ -69,6 +69,28 @@ test('journal generation stops after one stronger attempt and one unavailable fa
     assert.deepEqual(attempted, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
 });
 
+test('a temporary journal provider failure is retryable and consumes at most two attempts', async t => {
+    const attempts = [];
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const response = await handleApi(post('/api/generate', { ...sample, task: 'journal', format: 'journal-report' }), {
+        apiKey: 'unit-test-key',
+        takeQuota: () => ({ allowed: true }),
+        fetcher: url => {
+            attempts.push(new URL(url).pathname.split('/').at(-1).split(':')[0]);
+            return new Response('Unlogged upstream response body', { status: attempts.length === 1 ? 500 : 503 });
+        }
+    });
+    assert.equal(response.status, 503);
+    assert.match((await response.json()).error, /Try again/);
+    assert.deepEqual(attempts, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+    assert.deepEqual(warnings.mock.calls[0].arguments, ['Journal synthesis failed', {
+        attempts: [
+            { model: 'gemini-4-hydrogen', outcome: 'upstream-http', status: 500 },
+            { model: 'gemini-3.5-flash-lite', outcome: 'upstream-http', status: 503 }
+        ]
+    }]);
+});
+
 test('structured drafts fall back on malformed, empty, or incomplete replies', async () => {
     const report = '|||SECTION_SUMMARY|||Summary\n|||SECTION_PLAN|||Plan\n|||SECTION_REFS|||[PMID:12345678]';
     for (const [task, format, first, recovered] of [
