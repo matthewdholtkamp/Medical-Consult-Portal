@@ -91,6 +91,62 @@ test('a temporary journal provider failure is retryable and consumes at most two
     }]);
 });
 
+test('journal fallback waits for a short provider backoff and recovers a complete Markdown report', async () => {
+    const attempts = [];
+    const raw = [
+        '# Journal Club Summary',
+        'The primary trial [PMID:36762865] compared two groups for an educational discussion.',
+        '## Discussion',
+        'This discussion is part of the summary.',
+        '# Discussion and application',
+        '## What limits applicability?',
+        'Compare the trial population with the proposed setting before applying the evidence.',
+        '# References',
+        'References are rendered from retrieved sources.'
+    ].join('\n');
+    const response = await handleApi(post('/api/generate', { ...sample, task: 'journal', format: 'journal-report' }), {
+        apiKey: 'unit-test-key',
+        takeQuota: () => ({ allowed: true }),
+        fetcher: (input, { body }) => {
+            const model = new URL(input).pathname.split('/').at(-1).split(':')[0];
+            const payload = JSON.parse(body);
+            attempts.push({ model, at: performance.now(), payload });
+            if (attempts.length === 1) return new Response(null, { status: 503, headers: { 'Retry-After': '3' } });
+            return Response.json({ candidates: [{ content: { parts: [{ text: raw }] }, finishReason: 'STOP' }] });
+        }
+    });
+    assert.equal(response.status, 200);
+    const { model, text } = await response.json();
+    assert.equal(model, 'gemini-3.5-flash-lite');
+    assert.deepEqual(attempts.map(attempt => attempt.model), ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+    assert.ok(attempts[1].at - attempts[0].at >= 2_950, 'the fallback should honor the provider delay');
+    assert.deepEqual(attempts[1].payload.contents, attempts[0].payload.contents);
+    assert.match(attempts[1].payload.systemInstruction.parts[0].text, /complete concise journal report/);
+    assert.match(text, /SECTION_SUMMARY\|\|\|[\s\S]*part of the summary[\s\S]*SECTION_PLAN\|\|\|[\s\S]*limits applicability/);
+    assert.doesNotMatch(text, /References are rendered/);
+});
+
+test('journal recovery rejects headings-only and token-truncated replies', async t => {
+    const headings = '# Journal Club Summary\n# Discussion and application\n## What is missing?';
+    const warns = t.mock.method(console, 'warn', () => {});
+    const original = headings.replace('\n# Discussion', '\nA study abstract was available.\n# Discussion') + '\nA partial answer follows.';
+    const statuses = [];
+    const response = await handleApi(post('/api/generate', { ...sample, task: 'journal', format: 'journal-report' }), {
+        apiKey: 'unit-test-key',
+        takeQuota: () => ({ allowed: true }),
+        fetcher: () => {
+            const first = statuses.length === 0;
+            const finishReason = first ? 'STOP' : 'MAX_TOKENS';
+            statuses.push(finishReason);
+            return Response.json({ candidates: [{ content: { parts: [{ text: first ? headings : original }] }, finishReason }] });
+        }
+    });
+    assert.equal(response.status, 422);
+    assert.deepEqual(statuses, ['STOP', 'MAX_TOKENS']);
+    assert.deepEqual(warns.mock.calls[0].arguments[1].attempts.map(attempt => attempt.outcome),
+        ['report-format', 'output-limit']);
+});
+
 test('structured drafts fall back on malformed, empty, or incomplete replies', async () => {
     const report = '|||SECTION_SUMMARY|||Summary\n|||SECTION_PLAN|||Plan\n|||SECTION_REFS|||[PMID:12345678]';
     for (const [task, format, first, recovered] of [

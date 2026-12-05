@@ -22,6 +22,9 @@ const attemptsByTask = {
 };
 const transientStatuses = new Set([408, 500, 502, 503, 504]);
 const fallbackStatuses = new Set([...transientStatuses, 404, 429]);
+const journalFallbackInstruction = 'For this fallback, prioritize a complete concise journal report. Use the requested ' +
+    'summary and discussion markers exactly. Keep the lead evidence, its limitations, and the case-specific discussion ' +
+    'answers. Aim for 850–1,050 words when supported by the supplied evidence.';
 const jsonHeaders = {
     'Cache-Control': 'no-store',
     'Content-Type': 'application/json; charset=utf-8',
@@ -183,6 +186,29 @@ function hasDraftFormat(text, { task, format }) {
     }
 }
 
+function recoverJournalReport(text) {
+    const clean = text.replace(/^```(?:markdown|md)?[ \t]*\r?\n([\s\S]+)\r?\n```[ \t]*$/i, '$1');
+    const summary = /^#{1,2}[ \t]+(?:(?:Operational )?Journal Club Summary|Executive Summary)[ \t]*#*[ \t]*$/im.exec(clean);
+    const plan = /^#{1,2}[ \t]+(?:Discussion and Application|Journal Club (?:Discussion )?Questions(?: and Answers)?)[ \t]*#*[ \t]*$/im.exec(clean);
+    if (!summary || !plan || plan.index <= summary.index) return null;
+    const references = /^#{1,2}[ \t]+References[ \t]*#*[ \t]*$/im.exec(clean.slice(plan.index));
+    const sections = [clean.slice(summary.index, plan.index),
+        clean.slice(plan.index, references ? plan.index + references.index : undefined)];
+    const contents = sections.map(section => section.replace(/^[ \t]*\|\|\|SECTION_[A-Z]+\|\|\|[ \t]*$/gm, '').trim());
+    // A pair of headings alone cannot stand in for an incomplete model reply.
+    if (contents.some(section => !section.split('\n').some(line => /^[^#|>\s].*\p{L}/u.test(line.trim())))) {
+        return null;
+    }
+    return '|||SECTION_SUMMARY|||\n' + contents[0] + '\n|||SECTION_PLAN|||\n' + contents[1];
+}
+
+function readRetryAfter(response) {
+    const header = response.headers.get('Retry-After')?.trim();
+    if (!header || /^\d{1,6}$/.test(header)) return header;
+    const retryTime = Date.parse(header);
+    return Number.isFinite(retryTime) ? String(Math.max(0, Math.ceil((retryTime - Date.now()) / 1000))) : undefined;
+}
+
 async function generate(data, apiKey, takeQuota, fetcher) {
     const payload = buildGeminiBody(data);
     if (!payload) return reject(400, 'The AI request is invalid or exceeds the size limit.');
@@ -195,9 +221,11 @@ async function generate(data, apiKey, takeQuota, fetcher) {
     const deadline = Date.now() + (data.task === 'speech' ? 115_000 : 75_000);
     for (const [model, timeout] of attemptsByTask[data.task]) {
         if (model === previousModel && !transientStatuses.has(failure)) break;
-        if (model === previousModel || (previousModel && journalAttempts && transientStatuses.has(failure))) {
-            // Give a transient Gemini failure a moment to clear before the existing fallback.
+        if (model === previousModel) {
             await new Promise(resolve => setTimeout(resolve, 500 + Math.random() * 300));
+        } else if (previousModel && journalAttempts && transientStatuses.has(failure)) {
+            const delay = Math.min(8_000, Math.max(2_000, 1_000 * Number(retryAfter ?? 0)) + Math.random() * 300);
+            await new Promise(resolve => setTimeout(resolve, Math.min(delay, Math.max(0, deadline - Date.now() - timeout))));
         }
         previousModel = model;
         if (Date.now() >= deadline) break;
@@ -211,6 +239,10 @@ async function generate(data, apiKey, takeQuota, fetcher) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
         const signal = AbortSignal.timeout(Math.min(remaining, timeout));
+        const attemptPayload = journalAttempts && model === flashLite ? {
+            ...payload,
+            systemInstruction: { parts: [{ text: payload.systemInstruction.parts[0].text + '\n\n' + journalFallbackInstruction }] }
+        } : payload;
 
         try {
             const upstream = await fetcher(
@@ -218,15 +250,14 @@ async function generate(data, apiKey, takeQuota, fetcher) {
                 {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-                    body: JSON.stringify(payload),
+                    body: JSON.stringify(attemptPayload),
                     signal
                 }
             );
             if (!upstream.ok) {
                 failure = upstream.status;
                 journalAttempts?.push({ model, outcome: 'upstream-http', status: failure });
-                const retry = upstream.headers.get('Retry-After');
-                retryAfter = /^\d{1,6}$/.test(retry ?? '') ? retry : undefined;
+                retryAfter = readRetryAfter(upstream);
                 await upstream.body?.cancel().catch(() => {});
                 if (!fallbackStatuses.has(failure)) break;
                 continue;
@@ -248,6 +279,8 @@ async function generate(data, apiKey, takeQuota, fetcher) {
                     .map(part => part.text).join('').trim();
                 if (text) {
                     if (hasDraftFormat(text, data)) return json({ text, model });
+                    const recovered = journalAttempts && recoverJournalReport(text);
+                    if (recovered) return json({ text: recovered, model });
                     journalAttempts?.push({ model, outcome: 'report-format' });
                     failure = 422;
                     continue;
